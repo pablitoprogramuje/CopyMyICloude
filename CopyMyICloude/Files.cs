@@ -40,13 +40,19 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
     {
         null => "Nie udało się potwierdzić w danych iCloud, że to oryginał.",
         { Ambiguous: true } => "iCloud wskazuje kilka zdjęć dla tego pliku. Nie można ustalić oryginału.",
+        { Unknown: true } => "iCloud ma dodatkową część tego zdjęcia, ale nie podaje jej rozmiaru.",
         { Exact: false } o => $"Windows udostępnia wersję edytowaną lub zmniejszoną ({Format.Bytes(Size)}). Oryginał w iCloud ma {Format.Bytes(o.Size)}.",
         { } o when o.Size != Size => $"iCloud konwertuje ten film w Windows. Oryginał w iCloud ma {Format.Bytes(o.Size)}.",
+        { } when Mismatch => "Treść pliku z Windows różni się od oryginału w iCloud mimo tego samego rozmiaru.",
         { MotionSize: > 0 } o => $"Windows nie udostępnia filmu Live Photo ({Format.Bytes(o.MotionSize)}).",
         { HasAlternative: true } => "iCloud ma drugą wersję tego zdjęcia (np. RAW), której Windows nie udostępnia.",
         { } o when !OriginalArchive.Supported(o.Signature) => "iCloud nie podaje podpisu treści, który pozwala potwierdzić oryginał.",
         _ => null
     };
+    // Podpis treści odczytanej podczas kopiowania. Dotyczy bieżącego zadania.
+    internal string? Content { get; set; }
+    bool Mismatch => Content != null && Original is { Exact: true } cloud && cloud.Size == Size &&
+        OriginalArchive.Supported(cloud.Signature) && !OriginalArchive.Same(Content, cloud.Signature);
     // Zgoda użytkownika dotyczy tylko bieżącego zadania.
     internal bool Approved { get; set; }
     // Części oryginału znalezione w archiwum po zgodnym podpisie treści. Dotyczy bieżącego zadania.
@@ -60,25 +66,27 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
             if (Original is not { } cloud) return [];
             var parts = new List<MissingPart>();
             // Bez podpisu nie wiadomo, czy plik z Windows jest oryginałem, nawet przy zgodnym rozmiarze.
-            if (!cloud.Exact || cloud.Size != Size || !OriginalArchive.Supported(cloud.Signature)) parts.Add(new(cloud.Size, cloud.Signature));
+            if (!cloud.Exact || cloud.Size != Size || Mismatch || !OriginalArchive.Supported(cloud.Signature)) parts.Add(new(cloud.Size, cloud.Signature));
             if (cloud.MotionSize > 0) parts.Add(new(cloud.MotionSize, cloud.MotionSignature));
             if (cloud.HasAlternative) parts.Add(new(cloud.AlternativeSize, cloud.AlternativeSignature));
             return parts.ToArray();
         }
     }
-    internal bool CanApprove => Original is { Ambiguous: false };
+    internal bool CanApprove => Original is { Ambiguous: false, Unknown: false };
     internal string Loss => Original is not { } cloud ? "Nieznane" : string.Join(", ", new[]
     {
         !cloud.Exact ? "Oryginał sprzed edycji" : cloud.Size != Size ? "Oryginalny zapis filmu" :
+            Mismatch ? "Oryginalna treść" :
             !OriginalArchive.Supported(cloud.Signature) ? "Niepotwierdzona treść" : "",
         cloud.MotionSize > 0 ? "Film Live Photo" : "",
         cloud.HasAlternative ? "Druga wersja (np. RAW)" : ""
     }.Where(x => x.Length > 0));
     internal string ReadyLabel => KeepReason == null ? "Gotowy" : Original switch
     {
-        null or { Ambiguous: true } => "Niepewny",
+        null or { Ambiguous: true } or { Unknown: true } => "Niepewny",
         { Exact: false } => "Inna wersja",
         { } o when o.Size != Size => "Konwersja",
+        { } when Mismatch => "Inna wersja",
         { MotionSize: > 0 } => "Bez filmu Live",
         { HasAlternative: true } => "Bez RAW",
         _ => "Niepewny"

@@ -40,11 +40,13 @@ public partial class ReviewWindow : Window
     {
         InitializeComponent();
         this.job = job;
-        Items = job.Pending.Where(x => x.Item.Protected && x.Item.CanApprove)
+        Items = job.Decisions()
             .Select(x => new ReviewItem(x, details?.GetValueOrDefault(x.Item.Id)))
             .OrderByDescending(x => x.Receipt.Item.Original!.Size).ToArray();
         List.ItemsSource = Items;
         int safe = job.Removable(), errors = job.Errors;
+        // Niepewne pozycje i niepełne zestawy, na które zgoda nie ma wpływu.
+        int fixedLeft = job.Count - job.Removed - errors - safe - Items.Length;
         int archived = job.Pending.Count(x => x.Item.Archive != null);
         // Wskazany folder może zawierać jednocześnie zdjęcia z iCloud i zwykłe pliki.
         var plain = job.Pending.Where(x => !x.Item.Guarded).ToArray();
@@ -54,7 +56,8 @@ public partial class ReviewWindow : Window
         Safe.Text = (place.Length > 0 ? place + "\n" : "") + $"Pełne, sprawdzone kopie oryginałów: {safe:N0}" +
             (archived > 0 ? $", w tym {archived:N0} z oryginałem znalezionym w archiwum po podpisie treści" : "") + $". Te pliki zostaną usunięte po zatwierdzeniu." +
             (local > 0 ? $" UWAGA: {local:N0} z nich to zwykłe pliki spoza Zdjęć w iCloud, w tym {example}." : "") +
-            (errors > 0 ? $" Plików z błędem kopiowania: {errors:N0}. Pozostaną w iCloud." : "");
+            (errors > 0 ? $" Plików z błędem kopiowania: {errors:N0}. Pozostaną w iCloud." : "") +
+            (fixedLeft > 0 ? $" Niepewnych lub z niepełnych zestawów: {fixedLeft:N0}. Też pozostaną." : "");
         Info.Text = "Poniższe kopie różnią się od oryginałów, a w folderze docelowym nie ma pełnej wersji. Zaznacz tylko te, których oryginał chcesz usunąć na zawsze. Niezaznaczone pozostaną w iCloud.";
         foreach (var group in Items.GroupBy(x => x.Group).Prepend(null))
         {
@@ -95,7 +98,7 @@ public partial class ReviewWindow : Window
     async void ReadCopies()
     {
         // Kopie mogą leżeć na wolnym udziale sieciowym, dlatego lista jest dostępna od razu.
-        foreach (var item in Items.Where(x => x.Receipt.Item.OriginalSize.Length > 0))
+        foreach (var item in Items)
         {
             if (reading.IsCancellationRequested) return;
             var media = await Task.Run(() => MediaDetails.Read(item.Receipt.Path));

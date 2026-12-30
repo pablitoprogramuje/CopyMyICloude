@@ -14,8 +14,7 @@ internal static class OriginalArchive
 
     internal static string Signature(Stream file, CancellationToken token, Action? wait = null)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
-        hash.AppendData(Salt);
+        using var hash = Begin();
         var buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
         try
         {
@@ -28,8 +27,16 @@ internal static class OriginalArchive
             }
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
-        return Convert.ToBase64String([1, .. hash.GetHashAndReset()]);
+        return End(hash);
     }
+
+    internal static IncrementalHash Begin()
+    {
+        var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        hash.AppendData(Salt);
+        return hash;
+    }
+    internal static string End(IncrementalHash hash) => Convert.ToBase64String([1, .. hash.GetHashAndReset()]);
 
     // Zapis Base64 występuje w dwóch odmianach. Różnica znaków nie oznacza innej treści.
     internal static bool Same(string one, string two) => one.Replace('_', '/').Replace('-', '+') == two.Replace('_', '/').Replace('-', '+');

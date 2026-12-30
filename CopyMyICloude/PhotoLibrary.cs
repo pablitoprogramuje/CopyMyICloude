@@ -7,7 +7,7 @@ namespace CopyMyICloude;
 
 // Dane o oryginale w chmurze. Exact oznacza, że Windows udostępnia zasób oryginalny, a nie edycję lub podgląd.
 internal sealed record CloudOriginal(long Size, long MotionSize, bool Exact, bool HasAlternative, bool Ambiguous = false,
-    string Signature = "", string MotionSignature = "", long AlternativeSize = 0, string AlternativeSignature = "");
+    string Signature = "", string MotionSignature = "", long AlternativeSize = 0, string AlternativeSignature = "", bool Unknown = false);
 
 // Odczyt lokalnej bazy iCloud dla Windows. Baza otwierana jest wyłącznie do odczytu.
 // To nieudokumentowany format. Każdy błąd oznacza brak danych, a brak danych blokuje usuwanie.
@@ -27,7 +27,9 @@ internal static class PhotoLibrary
     internal static Dictionary<string, CloudOriginal>? Load(string? database = null, string? path = null) => Read(
         path == null ? Query : Query + " WHERE f.path = ?1 COLLATE NOCASE", database, path,
         row => new CloudOriginal(Number(row, 1), Number(row, 2), Number(row, 3) == 1, Number(row, 4) > 0, false,
-            Word(row, 5), Word(row, 6), Number(row, 4), Word(row, 7)),
+            Word(row, 5), Word(row, 6), Number(row, 4), Word(row, 7),
+            // Podpis bez rozmiaru oznacza, że część istnieje, ale nie da się jej sprawdzić.
+            (Number(row, 2) <= 0 && Word(row, 6).Length > 0) || (Number(row, 4) <= 0 && Word(row, 7).Length > 0)),
         // Dwa wpisy dla jednej ścieżki nie pozwalają ustalić, którego oryginału dotyczy plik.
         item => item with { Ambiguous = true });
 

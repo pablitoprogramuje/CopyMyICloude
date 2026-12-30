@@ -323,6 +323,14 @@ internal static class Program
             Check(Item(name).KeepReason != null && Item(name).Status == label, "blokada usuwania: " + label);
         Check(Item("edycja.mp4").OriginalSize == "oryg. 90 B" && Item("dobry.heic").OriginalSize == "", "rozmiar oryginału na liście");
         Check(Transfer.Removable(list) == 1, "niepewny film chroni zdjęcie z zestawu");
+        foreach (string part in new[] { "compl", "alt" })
+        foreach (string none in new[] { "0", "NULL" })
+        {
+            Sql(db, $"UPDATE server_items SET {part}_size={none},{part}_fingerprint='x' WHERE asset_id='dobry.heic'");
+            var unsure = Scan(source).Single(x => x.Name == "dobry.heic");
+            Check(unsure.Protected && !unsure.CanApprove && unsure.Status == "Niepewny", $"dodatkowa część bez rozmiaru ({part}, {none})");
+            Sql(db, $"UPDATE server_items SET {part}_size=0,{part}_fingerprint='' WHERE asset_id='dobry.heic'");
+        }
         foreach (var mode in new[] { Cleanup.AtEnd, Cleanup.Immediately })
         {
             var job = new Transfer(source, Path.Combine(Root, "Chmura" + mode), list, Logs, 2, mode, list);
@@ -427,7 +435,7 @@ internal static class Program
                 var job = new Transfer(cloud, Path.Combine(Root, "Tresc" + same), [exact], Logs, 1, Cleanup.AtEnd, [exact]);
                 job.Copy(default);
                 job.Clean(default);
-                Check(cloud.Deleted.Count == (same ? 1 : 0) && job.Kept == (same ? 0 : 1), $"zgodny rozmiar nie zastępuje podpisu ({same})");
+                Check(cloud.Deleted.Count == (same ? 1 : 0) && job.Guarded == (same ? 0 : 1) && exact.Protected != same && job.Decisions().Length == (same ? 0 : 1), $"zgodny rozmiar nie zastępuje podpisu ({same})");
             }
             foreach (string bad in new[] { "nieznany podpis", OriginalArchive.Signature(new MemoryStream([1, 2, 3, 4, 5]), default) })
             {
@@ -436,7 +444,7 @@ internal static class Program
                 using var cloud = new Simulated { ShortAt = "" };
                 var job = new Transfer(cloud, Path.Combine(Root, "Live" + bad.Length), [live1], Logs, 1, Cleanup.AtEnd, [live1]);
                 job.Copy(default);
-                Check(OriginalArchive.Match([live1], folder, _ => { }, default) == (OriginalArchive.Supported(bad) ? 1 : 0), "film Live nie wystarcza bez podpisu zdjęcia");
+                Check(OriginalArchive.Match([live1], folder, _ => { }, default) == 0, "film Live nie wystarcza bez podpisu zdjęcia");
                 job.Clean(default);
                 Check(cloud.Deleted.Count == 0 && job.Kept + job.Guarded == 1, "podpis zdjęcia sprawdzany także przy znalezionym filmie Live");
             }
@@ -471,6 +479,19 @@ internal static class Program
             last.Copy(default);
             last.Clean(default);
             Check(slowly.Deleted.Count == 0 && last.Kept == 1, "nowy plik po pauzie blokuje usunięcie całej pary");
+            using var gone = new Simulated { ShortAt = "", LostOnRemove = "b.heic" };
+            var phone = Scan(gone);
+            var dropped = new Transfer(gone, Path.Combine(Root, "Odlaczony"), phone, Logs, 1, Cleanup.Immediately, phone);
+            Throws<SourceLostException>(() => dropped.Copy(default), "utrata telefonu podczas usuwania zatrzymuje zadanie");
+            Check(gone.Deleted.SequenceEqual(["a.heic"]) && phone[3].State == Result.Waiting, "po utracie telefonu nie ma dalszych prób");
+            // Zgoda nie pomoże, gdy drugi plik zestawu jest niepewny albo nieskopiowany.
+            Entry Pair(string name, CloudOriginal original) => new(name, name, 5, null) { Guarded = true, Original = original };
+            CloudOriginal live2 = new(5, 7, true, false, false, Zeros);
+            Entry[] sets = [Pair("a.heic", live2), Pair("a.mov", live2 with { Ambiguous = true }), Pair("b.heic", live2), Pair("b.mov", live2), Pair("c.heic", live2)];
+            using var mixed = new Simulated { ShortAt = "b.mov" };
+            var choice = new Transfer(mixed, Path.Combine(Root, "Wybor"), sets, Logs, 1, Cleanup.AtEnd, sets);
+            choice.Copy(default);
+            Check(choice.Decisions().Select(x => x.Item.Name).SequenceEqual(["c.heic"]), "decyzja tylko o zestawach, które można usunąć");
             using var stop = new CancellationTokenSource();
             stop.Cancel();
             for (int i = 0; i < 60; i++)
@@ -625,6 +646,7 @@ internal static class Program
         public string? Extra { get; init; }
         public string? StaleAt { get; init; }
         public IEnumerable<string> Related(Entry item) => (asked++ > 0 ? LateExtra ?? Extra : Extra) is { } name ? [name] : [];
+        public string? LostOnRemove { get; init; }
         public string? LateExtra { get; init; }
         int asked;
         public void Verify(Entry item) { if (item.Name == StaleAt) throw new IOException("Zmiana danych"); }
@@ -645,6 +667,7 @@ internal static class Program
         public bool IsLost(Exception error) => Phone.IsLostCode(error.HResult);
         public void Remove(Entry item, byte[] digest, CancellationToken token, Action beforeDelete)
         {
+            if (item.Name == LostOnRemove) throw new System.Runtime.InteropServices.COMException("Rozłączono", unchecked((int)0x802A0002));
             beforeDelete();
             Deleted.Add(item.Id);
         }

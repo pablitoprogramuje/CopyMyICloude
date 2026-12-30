@@ -329,11 +329,12 @@ public partial class SourceView : UserControl
             "Oryginały pozostaną na miejscu. Każdą kopię sprawdzimy sumą SHA-256.";
     }
 
-    bool Confirm(bool now, int number, int kept, string destination, int errors = 0) => MessageBox.Show(shell,
+    bool Confirm(bool now, int number, int kept, string destination, int errors = 0, int guarded = 0) => MessageBox.Show(shell,
         (now ? "Po sprawdzeniu każdego pliku lub zestawu jego źródło zostanie usunięte. Zatrzymanie nie cofnie wcześniejszych usunięć." :
           "Kopie sprawdzono. Usunąć teraz zaznaczone pliki źródłowe?") +
         $"\n\nDo usunięcia, ze wszystkich filtrów: {number:N0}\n" +
             (errors > 0 ? $"Pozostaną w źródle po błędzie kopiowania: {errors:N0}\n" : "") +
+            (guarded > 0 ? $"Pozostaną w źródle jako niepewne lub z niepełnych zestawów: {guarded:N0}\n" : "") +
             (kept > 0 ? $"Kopie inne niż oryginał, o które zapytamy na końcu: {kept:N0}\n" : "") + $"Źródło: {source?.Root ?? "iPhone przez USB"}\nArchiwum: {destination}\n\n" +
             "Dotyczy również istniejących, identycznych kopii. Usunięcia mogą objąć iCloud i pozostałe urządzenia. Po przekroczeniu limitu iCloud odzyskanie zdjęć może być niemożliwe. Windows może nie udostępniać wszystkich wersji zdjęć. Zachowaj drugą kopię cennych plików.",
         $"Potwierdź usuwanie: {Title(kind)}", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
@@ -408,6 +409,7 @@ public partial class SourceView : UserControl
             {
                 item.Approved = false;
                 item.Archive = null;
+                item.Content = null;
                 if (item.State == Result.Removed) item.Chosen = false;
             }
             batching = false;
@@ -439,7 +441,7 @@ public partial class SourceView : UserControl
             catch (IOException ex) { Notice("Nie udało się przeszukać archiwum. Oryginały pozostaną chronione.\n\n" + ex.Message); }
             finally { phase = null; }
         }
-        if (task.Pending.Any(x => x.Item.Protected && x.Item.CanApprove))
+        if (task.Decisions().Length > 0)
         {
             var details = await Task.Run(() => PhotoLibrary.Details());
             token.ThrowIfCancellationRequested();
@@ -449,8 +451,7 @@ public partial class SourceView : UserControl
         }
         token.ThrowIfCancellationRequested();
         int ready = task.Removable();
-        // Błąd jednego pliku zatrzymuje w źródle cały zestaw, więc liczymy pliki, a nie błędy.
-        return ready > 0 && Confirm(false, ready, 0, dest, task.Count - task.Removed - ready);
+        return ready > 0 && Confirm(false, ready, 0, dest, task.Errors, task.Count - task.Removed - task.Errors - ready);
     }
 
     void Begin()

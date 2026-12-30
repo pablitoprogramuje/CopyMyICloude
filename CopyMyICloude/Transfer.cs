@@ -122,6 +122,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             Wait(token);
             Current = item.Name;
             item.Detail = null;
+            item.Content = null;
             item.State = Result.Reading;
             try
             {
@@ -178,7 +179,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         if (File.Exists(target))
         {
             using (var original = Open(item, token))
-                expected = Digest(original, item.Size, token, bytes => partial[item] = bytes);
+                expected = Digest(original, item, token);
             if (Matches(target, expected, token)) return new(item, target, expected, true);
             target = Path.Combine(Path.GetDirectoryName(target)!,
                 $"{Path.GetFileNameWithoutExtension(target)} ({Convert.ToHexString(expected)[..12]}){Path.GetExtension(target)}");
@@ -197,7 +198,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.SequentialScan))
             {
                 owned = true;
-                calculated = Digest(original, item.Size, token, bytes => partial[item] = bytes, output);
+                calculated = Digest(original, item, token, output);
                 output.Flush(true);
             }
             if (expected != null && !expected.SequenceEqual(calculated)) throw new IOException("Treść źródła się zmieniła.");
@@ -272,6 +273,9 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     Dictionary<string, int>? sizes;
     IEnumerable<Receipt> Allowed() => Groups().Where(x => x.Complete && x.Group.All(y => !y.Item.Protected)).SelectMany(x => x.Group);
     public int Removable() => Allowed().Count();
+    // Pozycje, które zgoda użytkownika naprawdę odblokuje. Niepełny lub niepewny zestaw i tak zostaje w źródle.
+    public Receipt[] Decisions() => Groups().Where(x => x.Complete && x.Group.All(y => !y.Item.Protected || y.Item.CanApprove))
+        .SelectMany(x => x.Group).Where(x => x.Item.Protected).ToArray();
     public long RemovableCloudBytes() => Allowed().Sum(x => x.Item.Original is { } cloud ? cloud.Size + cloud.MotionSize + cloud.AlternativeSize : x.Item.Guarded ? Math.Max(x.Item.Size, 0) : 0);
 
     bool RemoveGroup(Receipt[] group, TextWriter report, CancellationToken token, bool complete)
@@ -308,12 +312,12 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 // Zgodny rozmiar nie wystarcza, aby uznać plik z Windows za oryginał z iCloud.
                 if (copy.Item is { Guarded: true, Original: { Exact: true } cloud } && cloud.Size == copy.Item.Size)
                 {
-                    bool known = OriginalArchive.Supported(cloud.Signature);
-                    if (!known && !copy.Item.Approved && copy.Item.Archive == null)
-                        throw new IOException("iCloud nie podaje obsługiwanego podpisu treści. Plik pozostawiono.");
                     archive.Position = 0;
-                    if (known && !OriginalArchive.Same(OriginalArchive.Signature(archive, token), cloud.Signature))
-                        throw new IOException("Treść pliku różni się od oryginału w iCloud. Plik pozostawiono.");
+                    bool original = OriginalArchive.Supported(cloud.Signature) &&
+                        OriginalArchive.Same(OriginalArchive.Signature(archive, token), cloud.Signature);
+                    // Inną treść wolno usunąć tylko za osobną zgodą albo z oryginałem znalezionym w archiwum.
+                    if (!original && !copy.Item.Approved && copy.Item.Archive == null)
+                        throw new IOException("Treść pliku nie zgadza się z podpisem oryginału w iCloud. Plik pozostawiono.");
                 }
                 if (copy.Item.KeepReason != null && !copy.Item.Approved)
                     foreach (var part in copy.Item.Archive!)
@@ -359,6 +363,16 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             return true;
         }
         catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (current.Item.State != Result.Removed && ex is not (IOException or UnauthorizedAccessException) && source.IsLost(ex))
+        {
+            // Nie wiadomo, czy telefon zdążył wykonać ostatnie polecenie.
+            current.Item.Detail = "Utracono połączenie z iPhone’em podczas usuwania.";
+            current.Item.State = Result.Kept;
+            Interlocked.Increment(ref kept);
+            Log(report, current.Item, current, $"{current.Item.Detail} {ex.Message}");
+            throw new SourceLostException($"Utracono połączenie z iPhone’em podczas usuwania. Potwierdzone usunięcia: {Removed:N0}.\n\n" +
+                "Kopie pozostają w archiwum. Podłącz i odblokuj telefon, a potem odśwież listę.");
+        }
         catch (Exception ex)
         {
             if (current.Item.State == Result.Removed) throw;
@@ -393,17 +407,24 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
 
     internal void Wait(CancellationToken token) { token.ThrowIfCancellationRequested(); gate.Wait(token); }
 
-    byte[] Digest(Stream input, long expected, CancellationToken token, Action<long> update, FileStream? output = null)
-        => Compute(input, token, expected, (buffer, count, sum) =>
+    byte[] Digest(Stream input, Entry item, CancellationToken token, FileStream? output = null)
+    {
+        // Ten sam odczyt daje podpis iCloud, więc kopię o innej treści wykrywamy przed pytaniem o usunięcie.
+        using var content = item.Guarded ? OriginalArchive.Begin() : null;
+        var result = Compute(input, token, item.Size, (buffer, count, sum) =>
         {
             Wait(token);
+            content?.AppendData(buffer, 0, count);
             if (output != null)
             {
                 output.Write(buffer, 0, count);
                 Interlocked.Add(ref written, count);
             }
-            update(sum);
+            partial[item] = sum;
         });
+        if (content != null) item.Content = OriginalArchive.End(content);
+        return result;
+    }
 
     public static byte[] Hash(Stream file, CancellationToken token) => Compute(file, token, -1, null);
 
