@@ -10,7 +10,7 @@ enum Kind: String, CaseIterable, Identifiable {
 
 /// Lista i zadanie jednego źródła. Źródła pracują niezależnie od siebie.
 @MainActor final class Job: ObservableObject {
-    enum Phase: Equatable { case idle, scanning, copying, cleaning }
+    enum Phase: Equatable { case idle, scanning, copying }
     let kind: Kind
     @Published var phase = Phase.idle
     @Published var items: [Item] = []
@@ -18,15 +18,12 @@ enum Kind: String, CaseIterable, Identifiable {
     @Published var message = "Odczytaj listę plików."
     @Published var snapshot = Snapshot()
     @Published var paused = false
-    @Published var removeAfter = false
-    @Published var asking = false
     @Published var error: String?
     @Published var folder: URL?
     @Published var speed = 0.0
     @Published var destination: URL? { didSet { UserDefaults.standard.set(destination?.path, forKey: "cel-" + kind.rawValue) } }
     private(set) var total: Int64 = 0
     private(set) var count = 0
-    private(set) var removable: [Item] = []
     private var source: Source?
     private var control = Control()
     private var transfer: Transfer?
@@ -48,7 +45,6 @@ enum Kind: String, CaseIterable, Identifiable {
         case .idle: ""
         case .scanning: "odczyt"
         case .copying: paused ? "pauza" : "\(Int(progress * 100))%"
-        case .cleaning: "usuwanie"
         }
     }
 
@@ -74,7 +70,7 @@ enum Kind: String, CaseIterable, Identifiable {
         self.source = source
         control = Control()
         let control = control
-        phase = .scanning; message = "Odczytuję listę"; items = []; selection = []; snapshot = Snapshot(); transfer = nil
+        phase = .scanning; message = "Odczytuję listę"; items = []; selection = []; snapshot = Snapshot(); transfer = nil; count = 0; total = 0
         var result: [Item] = []
         background({
             result = try source.scan(control) { text in DispatchQueue.main.async { self.message = text } }
@@ -101,24 +97,6 @@ enum Kind: String, CaseIterable, Identifiable {
             show(failure)
             guard failure == nil else { message = "Zatrzymano. Gotowe kopie pozostały na dysku."; return }
             message = "Gotowe: \(snapshot.completed - snapshot.errors) z \(count). Błędy: \(snapshot.errors)."
-            if removeAfter {
-                removable = transfer.removable()
-                if removable.isEmpty { message += " Nie ma pozycji, które można bezpiecznie usunąć." } else { asking = true }
-            }
-        }
-    }
-
-    func clean() {
-        guard !busy, let transfer else { return }
-        control.setPaused(false); paused = false
-        phase = .cleaning
-        follow()
-        background({ try transfer.clean() }) { [self] failure in
-            finish()
-            message = "Usunięto: \(snapshot.removed). Pozostawiono w źródle: \(count - snapshot.removed)."
-            items.removeAll { snapshot.states[$0.id] == .removed }
-            selection.formIntersection(items.map(\.id))
-            show(failure)
         }
     }
 

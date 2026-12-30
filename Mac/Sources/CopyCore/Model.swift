@@ -57,9 +57,9 @@ public protocol Source: AnyObject {
     func read(_ item: Item, _ part: Part, _ control: Control, consume: @escaping (Data) throws -> Void) throws
     /// Sprawdza tuż przed usunięciem, czy źródło nadal odpowiada kopii.
     func confirm(_ item: Item, hashes: [String: Data], _ control: Control) throws
-    /// Wywołuje `final` bezpośrednio przed wysłaniem każdego żądania, aby jeszcze raz sprawdzić archiwum.
+    /// Wywołuje `verify` bezpośrednio przed wysłaniem każdego żądania, aby jeszcze raz sprawdzić archiwum.
     /// Każdą pozycję, której zniknięcie potwierdzono, zgłasza od razu przez `removed`, także przed późniejszym błędem.
-    func remove(_ items: [Item], _ control: Control, final: () throws -> Void, removed: (String) -> Void) throws
+    func remove(_ items: [Item], _ control: Control, verify: () throws -> Void, removed: (String) -> Void) throws
 }
 
 /// Pauza i zatrzymanie wspólne dla wszystkich wątków zadania.

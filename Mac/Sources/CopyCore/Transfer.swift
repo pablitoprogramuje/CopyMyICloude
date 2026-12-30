@@ -32,6 +32,7 @@ public final class Transfer: @unchecked Sendable {
     private let destination: URL
     private let catalog: [Item]
     private let control: Control
+    private let removal: Bool
     private let lock = NSLock()
     private let placing = NSLock()
     private var status = Snapshot()
@@ -43,7 +44,10 @@ public final class Transfer: @unchecked Sendable {
     private var log: FileHandle?
     private var finished = false
 
-    public init(source: Source, destination: URL, items: [Item], catalog: [Item], control: Control, reports: URL = Paths.reports) {
+    public init(source: Source, destination: URL, items: [Item], catalog: [Item], control: Control, reports: URL = Paths.reports,
+                removal: Bool = false) {
+        // Bez jawnej zgody w kodzie zadanie tylko kopiuje.
+        self.removal = removal
         self.source = source; self.destination = destination; self.items = items; self.catalog = catalog; self.control = control
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
@@ -239,9 +243,10 @@ public final class Transfer: @unchecked Sendable {
         }.sorted { $0[0].id < $1[0].id }
     }
 
-    public func removable() -> [Item] { locked({ finished }) ? families().flatMap { $0 } : [] }
+    public func removable() -> [Item] { removal && locked({ finished }) ? families().flatMap { $0 } : [] }
 
     public func clean() throws {
+        guard removal else { throw Failure("Usuwanie jest wyłączone w tej wersji.") }
         guard locked({ finished }) else { throw Failure("Usuwanie wymaga zakończonego kopiowania.") }
         try openLog()
         defer { closeLog() }
@@ -292,7 +297,7 @@ public final class Transfer: @unchecked Sendable {
 
     private func remove(_ group: [Item]) throws {
         // Przy wspólnym usuwaniu od kontroli pierwszej kopii mogły minąć godziny.
-        func final() throws {
+        func verify() throws {
             for item in group {
                 for copy in receipts(for: item.id) {
                     try control.checkpoint()
@@ -306,7 +311,7 @@ public final class Transfer: @unchecked Sendable {
         }
         var gone: Set<String> = []
         var failure: Error?
-        do { try source.remove(group, control, final: final) { gone.insert($0) } } catch { failure = error }
+        do { try source.remove(group, control, verify: verify) { gone.insert($0) } } catch { failure = error }
         // Najpierw pełne rozliczenie, aby błąd zapisu raportu nie ukrył wykonanych usunięć.
         locked {
             for item in group where gone.contains(item.id) {

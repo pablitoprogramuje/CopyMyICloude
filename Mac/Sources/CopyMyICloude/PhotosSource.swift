@@ -142,13 +142,13 @@ final class PhotosSource: Source {
         guard asset.canPerform(.delete) else { throw Failure("System nie pozwala usunąć tej pozycji.") }
     }
 
-    func remove(_ items: [Item], _ control: Control, final: () throws -> Void, removed: (String) -> Void) throws {
+    func remove(_ items: [Item], _ control: Control, verify: () throws -> Void, removed: (String) -> Void) throws {
         // Wcześniej sprawdzone zdjęcie mogło zostać w międzyczasie zmienione, a kontrola całej partii trwa długo.
         for item in items {
             try control.checkpoint()
             try autoreleasepool { try confirm(item, hashes: [:], control) }
         }
-        try final()
+        try verify()
         let identifiers = items.map(\.id)
         let options = PHFetchOptions()
         options.includeAllBurstAssets = true

@@ -59,21 +59,6 @@ struct JobView: View {
         .alert("Nie udało się dokończyć", isPresented: Binding(get: { job.error != nil }, set: { if !$0 { job.error = nil } })) {
             Button("OK") {}
         } message: { Text(job.error ?? "") }
-        .alert("Usunąć sprawdzone pozycje ze źródła?", isPresented: $job.asking) {
-            Button("Usuń: \(job.removable.count)", role: .destructive) { job.clean() }
-            Button("Nie usuwaj", role: .cancel) {}
-        } message: { Text(question) }
-    }
-
-    private var question: String {
-        let left = job.count - job.removable.count
-        let place = switch job.kind {
-        case .photos: "Zdjęcia znikną ze wszystkich urządzeń z tym iCloud i trafią do „Ostatnio usunięte”. System zapyta o zgodę jeszcze raz."
-        case .phone: "Pliki zostaną trwale usunięte z iPhone’a."
-        case .folder: "Pliki trafią do Kosza."
-        }
-        return "Każda z tych pozycji ma kompletną kopię w archiwum. Przed usunięciem kopie zostaną sprawdzone ponownie.\n\n\(place)"
-            + (left > 0 ? "\n\nPozostanie w źródle: \(left)." : "")
     }
 
     private var table: some View {
@@ -84,7 +69,7 @@ struct JobView: View {
             TableColumn("Rozmiar") { Text($0.parts.contains { $0.size < 0 } ? "—" : bytes($0.size)).monospacedDigit() }.width(90)
             TableColumn("Stan") { item in
                 let state = job.snapshot.states[item.id]
-                Text(state?.rawValue ?? (item.keep == nil ? "Gotowy" : "Tylko kopia"))
+                Text(state?.rawValue ?? "Gotowy")
                     .foregroundStyle(state == .failed ? .red : .primary)
                     .help(job.snapshot.details[item.id] ?? item.keep ?? "")
             }.width(100)
@@ -123,14 +108,13 @@ struct JobView: View {
             ProgressView(value: job.progress)
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(job.phase == .copying || job.phase == .cleaning ? job.snapshot.current : job.message).lineLimit(1)
+                    Text(job.phase == .copying ? job.snapshot.current : job.message).lineLimit(1)
                     if job.count > 0 {
                         Text("Ukończono \(job.snapshot.completed) z \(job.count)  •  błędy: \(job.snapshot.errors)  •  \(bytes(Int64(job.speed)))/s")
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
                 Spacer()
-                Toggle("Zapytaj o usunięcie po kopiowaniu", isOn: $job.removeAfter).disabled(job.busy)
                 if job.busy {
                     if job.phase != .scanning { Button(job.paused ? "Wznów" : "Pauza") { job.togglePause() } }
                     Button("Zatrzymaj") { job.stop() }

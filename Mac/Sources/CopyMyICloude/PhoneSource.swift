@@ -155,11 +155,11 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
         }
     }
 
-    func remove(_ items: [Item], _ control: Control, final: () throws -> Void, removed: (String) -> Void) throws {
+    func remove(_ items: [Item], _ control: Control, verify: () throws -> Void, removed: (String) -> Void) throws {
         guard let device = locked({ device }) else { throw SourceLost("Utracono połączenie z iPhone’em.") }
         for item in items {
             try unchanged(item)
-            try final()
+            try verify()
             let group = locked { item.parts.compactMap { files[$0.id] } }
             guard group.count == item.parts.count else { continue }
             let answer = Box<Int>(), problem = Box<Error>(), done = DispatchSemaphore(value: 0)

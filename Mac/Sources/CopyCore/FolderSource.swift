@@ -88,9 +88,9 @@ public final class FolderSource: Source {
         }
     }
 
-    public func remove(_ items: [Item], _ control: Control, final: () throws -> Void, removed: (String) -> Void) throws {
+    public func remove(_ items: [Item], _ control: Control, verify: () throws -> Void, removed: (String) -> Void) throws {
         for item in items {
-            try final()
+            try verify()
             // Koordynacja wstrzymuje zapis przez iCloud i inne programy na czas ostatniej kontroli i usunięcia.
             var problem: NSError?
             var failure: Error?

@@ -49,7 +49,7 @@ struct AboutView: View {
                     Text("Wersja \(value("CFBundleShortVersionString"))  •  \(value("CFBundleVersion"))").foregroundStyle(.secondary)
                 }
             }
-            Text("Kopiowanie zdjęć i filmów z iPhone’a oraz iCloud na dysk lub NAS, ze sprawdzaniem kopii przed usunięciem oryginałów.")
+            Text("Kopiowanie zdjęć i filmów z iPhone’a oraz iCloud na dysk lub NAS, ze sprawdzaniem każdej kopii. Ta wersja niczego nie usuwa ze źródła.")
                 .fixedSize(horizontal: false, vertical: true)
             Text("Autor: **pablitoprogramuje**")
             HStack(spacing: 18) {

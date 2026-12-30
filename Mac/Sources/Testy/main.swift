@@ -42,9 +42,9 @@ final class Simulated: Source, @unchecked Sendable {
     }
     var onFinal: (() -> Void)?
     var failAfter: Int?
-    func remove(_ items: [Item], _ control: Control, final: () throws -> Void, removed done: (String) -> Void) throws {
+    func remove(_ items: [Item], _ control: Control, verify: () throws -> Void, removed done: (String) -> Void) throws {
         onFinal?()
-        try final()
+        try verify()
         removed.append(items.map(\.id))
         for (index, item) in items.enumerated() where !refused.contains(item.id) {
             if index == failAfter { throw SourceLost("odłączono") }
@@ -59,9 +59,9 @@ func item(_ source: Simulated, _ id: String, _ names: [String], family: String? 
         return Part(id: id + name, name: name, size: Int64(bytes.count), modified: Date(timeIntervalSince1970: 1_700_000_000))
     }, family: family, keep: keep)
 }
-func job(_ source: Source, _ items: [Item], _ folder: String, catalog: [Item]? = nil, control: Control = Control()) -> Transfer {
+func job(_ source: Source, _ items: [Item], _ folder: String, catalog: [Item]? = nil, control: Control = Control(), removal: Bool = true) -> Transfer {
     Transfer(source: source, destination: base.appendingPathComponent(folder), items: items, catalog: catalog ?? items,
-             control: control, reports: base.appendingPathComponent("Raporty"))
+             control: control, reports: base.appendingPathComponent("Raporty"), removal: removal)
 }
 func files(_ folder: String) -> [String] {
     (FileManager.default.enumerator(atPath: base.appendingPathComponent(folder).path)?.allObjects as? [String] ?? []).sorted()
@@ -82,6 +82,9 @@ do {
 do {
     let source = Simulated()
     let good = item(source, "a", ["a.jpg"]), half = item(source, "b", ["b.heic", "b.mov"]), kept = item(source, "c", ["c.jpg"], keep: "powód")
+    let locked = job(source, [good], "tylko kopia", removal: false)
+    try locked.copy()
+    check(locked.removable().isEmpty && fails { try locked.clean() } && source.removed.isEmpty, "wyłączone usuwanie")
     let one = item(source, "d", ["d1.jpg"], family: "seria"), two = item(source, "e", ["d2.jpg"], family: "seria")
     source.broken = ["bb.mov"]
     let task = job(source, [good, half, kept, one], "usuwanie", catalog: [good, half, kept, one, two])
