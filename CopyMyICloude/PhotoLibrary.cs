@@ -1,5 +1,8 @@
 using System.Runtime.InteropServices;
 
+// Biblioteki systemowe tylko z System32, nigdy z folderu programu.
+[assembly: System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+
 namespace CopyMyICloude;
 
 // Dane o oryginale w chmurze. Exact oznacza, że Windows udostępnia zasób oryginalny, a nie edycję lub podgląd.

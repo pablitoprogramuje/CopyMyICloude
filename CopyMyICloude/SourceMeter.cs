@@ -162,7 +162,8 @@ public partial class MainWindow
         if (kind == SourceKind.Usb) { RefreshDevice(); return; }
         try
         {
-            Process.Start(new ProcessStartInfo("explorer.exe", @"shell:AppsFolder\AppleInc.iCloud_nzyj5cx40ttqa!iCloud")
+            Process.Start(new ProcessStartInfo(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), @"shell:AppsFolder\AppleInc.iCloud_nzyj5cx40ttqa!iCloud")
                 { UseShellExecute = false });
         }
         catch (Exception) { Notice("Otwórz iCloud dla Windows i sprawdź wykres wykorzystania miejsca."); }
