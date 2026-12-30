@@ -1,0 +1,299 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace CopyMyICloude;
+
+internal enum Cleanup { Never, AtEnd, Immediately }
+internal sealed record Receipt(Entry Item, string Path, byte[] Hash, bool Existing);
+internal sealed record LogLine(DateTimeOffset Time, string File, string Status, string? Target, string? Sha256, string? Error);
+internal sealed class Transfer(ISource source, string destination, Entry[] items, string logDirectory, int workers,
+    Cleanup mode = Cleanup.Never, IReadOnlyList<Entry>? catalog = null)
+{
+    const int BufferSize = 1024 * 1024;
+    readonly ConcurrentQueue<Receipt> ready = new();
+    readonly object logLock = new();
+    readonly ConcurrentDictionary<Entry, long> partial = new();
+    readonly ManualResetEventSlim gate = new(true);
+    int completed, errors, skipped, removed, kept;
+    long processed, written;
+    public string Report { get; } = Path.Combine(logDirectory, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.jsonl");
+    public int Completed => Volatile.Read(ref completed);
+    public int Skipped => Volatile.Read(ref skipped);
+    public int Errors => Volatile.Read(ref errors);
+    public int Removed => Volatile.Read(ref removed);
+    public int Kept => Volatile.Read(ref kept);
+    public long Processed => Interlocked.Read(ref processed) + partial.Values.Sum();
+    public long Written => Interlocked.Read(ref written);
+    public long Total { get; } = items.Sum(i => Math.Max(i.Size, 0));
+    public bool UnknownSizes { get; } = items.Any(i => i.Size < 0);
+    public int Count => items.Length;
+    public volatile string Current = "";
+    public volatile bool Cleaning;
+    public bool Paused => !gate.IsSet;
+    public void Pause(bool pause) { if (pause) gate.Reset(); else gate.Set(); }
+
+    static string Family(Entry e)
+    {
+        var stem = Path.GetFileNameWithoutExtension(e.Name);
+        if (stem.StartsWith("IMG_E", StringComparison.OrdinalIgnoreCase)) stem = "IMG_" + stem[5..];
+        return Path.Combine(e.Folder, stem);
+    }
+
+    public static void CheckGroups(IEnumerable<Entry> all, Entry[] selected)
+    {
+        var chosen = selected.ToHashSet();
+        var families = selected.Select(Family).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var missing = all.FirstOrDefault(e => !chosen.Contains(e) && families.Contains(Family(e)));
+        if (missing != null)
+            throw new IOException($"Brakuje powiązanego pliku {missing.Relative}. Zaznacz cały zestaw (np. zdjęcie i film Live Photo) albo wyłącz usuwanie.");
+        if (selected.Any(i => i.Size <= 0))
+            throw new IOException("Wyłącz usuwanie lub pomiń pliki puste i pliki o nieznanym rozmiarze.");
+    }
+
+    public void Copy(CancellationToken token)
+    {
+        if (mode != Cleanup.Never) CheckGroups(catalog ?? throw new InvalidOperationException("Brak pełnej listy."), items);
+        var root = Paths.Prepare(source.Root, destination);
+        Directory.CreateDirectory(logDirectory);
+        using var report = new StreamWriter(new FileStream(Report, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
+        var directories = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
+            if (!seen.Add(item.Relative)) throw new IOException($"Nazwa występuje dwa razy: {item.Relative}. Zaznacz jeden plik.");
+        if (Paths.Available(root) is long free && Total > free)
+        {
+            long required = 0;
+            foreach (var item in items)
+            {
+                token.ThrowIfCancellationRequested();
+                var target = new FileInfo(Paths.Under(root, item.Relative));
+                // Przy zajętej nazwie może już istnieć zgodny wariant z dopiskiem SHA.
+                if (!target.Exists) required += Math.Max(0, item.Size);
+            }
+            if (required > free)
+                throw new IOException($"Brakuje ok. {Format.Bytes(required - free)} miejsca. Zmniejsz zaznaczenie lub zmień dysk.");
+        }
+        if (mode == Cleanup.Immediately)
+        {
+            // Jeden zapis naraz, aby awaria zatrzymała usuwanie przed kolejną grupą.
+            foreach (var group in items.GroupBy(Family, StringComparer.OrdinalIgnoreCase))
+            {
+                foreach (var entry in group) CopyItem(entry);
+                if (Errors != 0 || Kept != 0) continue;
+                RemoveGroup(ready.ToArray(), report, token);
+                ready.Clear();
+            }
+        }
+        else
+        {
+            Parallel.ForEach(items, new ParallelOptions { CancellationToken = token,
+                MaxDegreeOfParallelism = source.Root == null ? 1 : Math.Clamp(workers, 1, 6) }, CopyItem);
+        }
+
+        void CopyItem(Entry item)
+        {
+            Wait(token);
+            Current = item.Name;
+            item.Detail = null;
+            item.State = Result.Reading;
+            try
+            {
+                string target = Paths.Under(root, item.Relative);
+                directories.GetOrAdd(Path.GetDirectoryName(target)!, folder =>
+                {
+                    if (folder != root)
+                    {
+                        for (var p = folder; p != null && p != root; p = Path.GetDirectoryName(p))
+                            if (Directory.Exists(p)) { Paths.CheckTree(p, false); break; }
+                        Directory.CreateDirectory(folder);
+                        Paths.CheckTree(folder, false);
+                    }
+                    return true;
+                });
+                var receipt = CopyOne(item, target, token);
+                item.State = receipt.Existing ? Result.Existing : Result.Copied;
+                item.Detail = receipt.Path;
+                Log(report, item, receipt);
+                ready.Enqueue(receipt);
+                if (receipt.Existing) Interlocked.Increment(ref skipped);
+            }
+            catch (OperationCanceledException) { item.State = Result.Waiting; throw; }
+            catch (Exception ex)
+            {
+                item.State = Result.Failed;
+                item.Detail = ex.Message;
+                Interlocked.Increment(ref errors);
+                Log(report, item, null, ex.Message);
+            }
+            finally { partial.TryRemove(item, out _); }
+            Interlocked.Add(ref processed, Math.Max(item.Size, 0));
+            Interlocked.Increment(ref completed);
+        }
+    }
+
+    Receipt CopyOne(Entry item, string target, CancellationToken token)
+    {
+        // Przy wznowieniu sprawdzamy treść, także przy identycznej dacie i długości.
+        byte[]? expected = null;
+        if (File.Exists(target))
+        {
+            using (var original = source.Read(item))
+                expected = Digest(original, item.Size, token, bytes => partial[item] = bytes);
+            if (Matches(target, expected, token)) return new(item, target, expected, true);
+            target = Path.Combine(Path.GetDirectoryName(target)!,
+                $"{Path.GetFileNameWithoutExtension(target)} ({Convert.ToHexString(expected)[..12]}){Path.GetExtension(target)}");
+            if (File.Exists(target))
+            {
+                if (Matches(target, expected, token)) return new(item, target, expected, true);
+                throw new IOException("Obie nazwy są zajęte przez różne pliki. Wybierz inny folder.");
+            }
+        }
+        string temp = Path.Combine(Path.GetDirectoryName(target)!, $".cmic-{Guid.NewGuid():N}.partial");
+        bool owned = false;
+        try
+        {
+            byte[] calculated;
+            using (var original = source.Read(item))
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.SequentialScan))
+            {
+                owned = true;
+                calculated = Digest(original, item.Size, token, bytes => partial[item] = bytes, output);
+                output.Flush(true);
+            }
+            if (expected != null && !expected.SequenceEqual(calculated)) throw new IOException("Treść źródła się zmieniła.");
+            if (item.Modified is DateTime modified) File.SetLastWriteTimeUtc(temp, modified);
+            item.State = Result.Checking;
+            if (!Matches(temp, calculated, token)) throw new IOException("Kopia ma inną sumę SHA-256.");
+            Wait(token);
+            File.Move(temp, target, false);
+            owned = false;
+            return new(item, target, calculated, false);
+        }
+        finally
+        {
+            if (owned)
+                try { File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    static bool Matches(string path, byte[] expected, CancellationToken token)
+    {
+        if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException("Plik docelowy jest łączem lub plikiem synchronizowanym.");
+        using var stream = OpenCopy(path);
+        return Hash(stream, token).SequenceEqual(expected);
+    }
+
+    static FileStream OpenCopy(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
+
+    public void Clean(CancellationToken token)
+    {
+        if (mode != Cleanup.AtEnd || Errors != 0 || Completed != Count || ready.Count != Count || Cleaning || items.Any(i => i.Size <= 0))
+            throw new InvalidOperationException("Usuwanie wymaga kompletu poprawnych kopii.");
+        Cleaning = true;
+        using var report = new StreamWriter(Report, true);
+        foreach (var group in ready.GroupBy(x => Family(x.Item), StringComparer.OrdinalIgnoreCase))
+            if (!RemoveGroup(group.ToArray(), report, token)) break;
+    }
+
+    bool RemoveGroup(Receipt[] group, TextWriter report, CancellationToken token)
+    {
+        var locks = new List<FileStream>();
+        Receipt current = group[0];
+        try
+        {
+            // Apple może powiązać zdjęcie i film. Blokady obejmują cały zestaw.
+            foreach (var copy in group)
+            {
+                Wait(token);
+                current = copy;
+                Current = copy.Item.Name;
+                Paths.CheckTree(copy.Path, false);
+                var archive = OpenCopy(copy.Path);
+                locks.Add(archive);
+                if (archive.Length != copy.Item.Size || !Hash(archive, token).SequenceEqual(copy.Hash))
+                    throw new IOException("Plik w archiwum zmienił się. Przerwano usuwanie.");
+                if (group.Length > 1)
+                {
+                    using var original = source.Read(copy.Item);
+                    if (!Hash(original, token).SequenceEqual(copy.Hash))
+                        throw new IOException("Zmieniono plik należący do zestawu. Przerwano usuwanie.");
+                }
+            }
+            foreach (var copy in group)
+            {
+                Wait(token);
+                current = copy;
+                Current = copy.Item.Name;
+                source.Remove(copy.Item, copy.Hash, token, () => Wait(token));
+                copy.Item.State = Result.Removed;
+                Interlocked.Increment(ref removed);
+                Log(report, copy.Item, copy);
+            }
+            return true;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            if (current.Item.State == Result.Removed) throw;
+            current.Item.Detail = ex.Message;
+            current.Item.State = Result.Kept;
+            Interlocked.Increment(ref kept);
+            Log(report, current.Item, current, ex.Message);
+            return false;
+        }
+        finally { foreach (var file in locks) file.Dispose(); }
+    }
+
+    void Log(TextWriter report, Entry item, Receipt? receipt, string? error = null)
+    {
+        var line = new LogLine(DateTimeOffset.Now, item.Relative, item.Status, receipt?.Path,
+            receipt == null ? null : Convert.ToHexString(receipt.Hash), error);
+        lock (logLock)
+        {
+            report.WriteLine(JsonSerializer.Serialize(line));
+            report.Flush();
+        }
+    }
+
+    void Wait(CancellationToken token) { token.ThrowIfCancellationRequested(); gate.Wait(token); }
+
+    byte[] Digest(Stream input, long expected, CancellationToken token, Action<long> update, FileStream? output = null)
+        => Compute(input, token, expected, (buffer, count, sum) =>
+        {
+            Wait(token);
+            if (output != null)
+            {
+                output.Write(buffer, 0, count);
+                Interlocked.Add(ref written, count);
+            }
+            update(sum);
+        });
+
+    public static byte[] Hash(Stream file, CancellationToken token) => Compute(file, token, -1, null);
+
+    static byte[] Compute(Stream input, CancellationToken token, long expected, Action<byte[], int, long>? onBlock)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+        try
+        {
+            long length = 0;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                var read = input.Read(buffer, 0, BufferSize);
+                if (read == 0) break;
+                length += read;
+                hash.AppendData(buffer, 0, read);
+                onBlock?.Invoke(buffer, read, length);
+            }
+            if ((expected >= 0 && length != expected) || (expected < 0 && onBlock != null && length == 0))
+                throw new IOException($"Rozmiar danych nie zgadza się z listą. Odczytano {Format.Bytes(length)}.");
+            return hash.GetHashAndReset();
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+}

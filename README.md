@@ -2,16 +2,63 @@
 
 # CopyMyICloude
 
-Polska aplikacja dla Windows do archiwizowania zdjęć, filmów i plików z iPhone’a oraz iCloud na dysku lokalnym lub sieciowym.
+Aplikacja dla Windows 11 x64 do archiwizowania zdjęć, filmów i plików z iPhone’a oraz iCloud na dysku lokalnym lub sieciowym. Interfejs jest po polsku.
 
-[Plan rozwoju i kryteria odbioru](PLAN.md) · [Logo](CopyMyICloude/Logo.png) · [Ikona Windows](CopyMyICloude/CopyMyICloude.ico)
+[Plan i kryteria odbioru](PLAN.md) · [Logo](CopyMyICloude/Logo.png) · [Ikona Windows](CopyMyICloude/CopyMyICloude.ico)
 
-## Założenia pierwszego wydania
+![Widok listy na danych przykładowych](docs/lista.png)
 
-- Dostęp do zdjęć przez USB oraz do folderów Zdjęcia w iCloud i iCloud Drive przez iCloud dla Windows.
-- Zaznaczanie pojedynczych plików i całych grup, wyszukiwanie i filtrowanie.
-- Postęp, bieżąca prędkość, pauza, anulowanie i porównanie kopii po wznowieniu.
-- Sprawdzanie sum SHA-256, ochrona przed nadpisaniem, raporty lokalne.
-- Osobne potwierdzenie usuwania po zweryfikowaniu kopii.
+## Pierwsze kopiowanie
 
-**Uwaga** — usuwanie z iCloud może objąć wszystkie zsynchronizowane urządzenia. Pierwszą próbę wykonaj na kilku plikach z wyłączonym usuwaniem.
+1. Uruchom `CopyMyICloude.exe`. Wersja samodzielna zawiera środowisko .NET i nie wymaga instalatora.
+2. Wybierz źródło zgodnie z tabelą poniżej i kliknij **Odczytaj pliki**. Skanowanie pobiera metadane. Czas na odczyt listy jest zależny od urządzenia.
+3. Wybierz **Zaznacz → Pierwsze 10 widocznych**. Kliknięcie pojedynczego wiersza zmienia jego zaznaczenie. Pole wyszukiwania uwzględnia nazwy plików i folderów.
+4. Użyj **Wybierz folder lub NAS** albo wklej pełną ścieżkę, np. `D:\Archiwum` lub `\\NAS\Zdjecia\iPhone`. Połączenie z udziałem wcześniej otwórz w Eksploratorze plików. Wybierz miejsce poza folderami synchronizowanymi i rozłączne ze źródłem.
+5. Pozostaw opcję **Usuń pliki ze źródła** wyłączoną. Kliknij **Kopiuj**. Po zakończeniu otwórz kilka zdjęć oraz odtwórz film z katalogu docelowego.
+6. Po udanej próbie wybierz większą grupę. **Wszystkie widoczne** i **Ctrl+A** dodają aktualne wyniki do zaznaczenia. Próbki 10, 100 i 1000 zastępują zaznaczenie. Przed zmianą zestawu możesz użyć **Wyczyść zaznaczenie**. Licznik zawiera również pozycje ukryte przez filtr.
+
+| Źródło | Przygotowanie | Zakres |
+| --- | --- | --- |
+| iPhone przez USB | Zainstaluj Urządzenia Apple, użyj kabla do transmisji danych, odblokuj iPhone’a i stuknij **Zaufaj**. Podłącz jeden telefon. | Pliki udostępnione przez Windows Portable Devices, głównie zdjęcia i filmy. Przy optymalizacji miejsca [pobierz oryginały](https://support.apple.com/pl-pl/120267) albo użyj iCloud. |
+| Zdjęcia w iCloud | Zaloguj się w iCloud dla Windows, włącz Zdjęcia i zaczekaj na synchronizację listy. W razie potrzeby użyj **Wskaż**. | [Zdjęcia i filmy udostępniane w Eksploratorze](https://support.apple.com/pl-pl/guide/icloud-windows/icw2ed20ffd1/icloud). |
+| iCloud Drive | [Włącz iCloud Drive](https://support.apple.com/pl-pl/guide/icloud-windows/icw0144825a5/icloud). Wskaż lokalizację, jeśli została zmieniona. | Pliki i podfoldery dostępne przez klienta Apple. |
+| Folder na dysku | Wskaż dowolny zwykły katalog z danymi. | Lokalne próby działania oraz porządkowanie wcześniej pobranych plików. |
+
+Program pracuje na dokładnie tych plikach, które udostępnia Windows. Nie uzyskuje dostępu do prywatnych katalogów aplikacji iOS. Zestaw widoczny w Windows może nie obejmować wszystkich składników Live Photo, oryginałów sprzed edycji ani albumów i historii zmian. Przy ręcznym wyborze źródła uważnie sprawdź jego ścieżkę.
+
+## Duże biblioteki i wznawianie
+
+- **200 GB danych** wymaga odpowiedniej ilości miejsca na dysku docelowym. iCloud może pobrać dodatkową lokalną kopię na dysk systemowy, nawet jeśli celem jest NAS. Przy braku miejsca pracuj małymi partiami. Po sprawdzeniu archiwum możesz użyć dostępnej w Eksploratorze funkcji [zwalniania miejsca na komputerze](https://support.apple.com/pl-pl/guide/icloud-windows/icw55f49dfab/icloud).
+- Podczas kopiowania widać prędkość nowych zapisów z ostatnich kilku sekund i szacowany czas na podstawie postępu. Porównywanie istniejących plików, weryfikacja oraz pobieranie z chmury mogą chwilowo obniżyć prędkość zapisu do zera. Licznik ukończonych operacji obejmuje również błędy.
+- **Pauza** i **Zatrzymaj** działają po powrocie z trwającej operacji urządzenia lub systemu plików. Ukończone kopie pozostają na dysku. Po rozłączeniu odczytaj listę ponownie, wybierz ten sam cel i zakres, a następnie kliknij **Kopiuj**.
+- Przy wznowieniu program porównuje zawartość plików za pomocą SHA-256. Identycznego pliku nie zapisuje ponownie. Nadal odczytuje jego zawartość po obu stronach. Dla różnych treści o tej samej nazwie dodaje fragment sumy do nowej nazwy. Zajęcie również tej nazwy inną zawartością zgłasza jako błąd.
+- Każda nowa kopia powstaje w pliku tymczasowym na dysku docelowym. Dopiero po kontroli rozmiaru i porównaniu sumy zapisanych danych z odczytem źródła program nadaje jej docelową nazwę. Po awarii niedokończony plik jest kopiowany od początku. Pozostałości `.cmic-*.partial` nie są gotowymi kopiami.
+
+## Dwa tryby usuwania
+
+**Usuwanie jest domyślnie wyłączone.** Zanim zaczniesz usuwać, przygotuj drugą niezależną kopię ważnych danych. Usunięcia [zdjęć](https://support.apple.com/pl-pl/guide/icloud-windows/icw5c1e2d1a7/icloud) i [plików iCloud Drive](https://support.apple.com/pl-pl/121314) mogą dotyczyć wszystkich synchronizowanych urządzeń. Traktuj operację jako nieodwracalną.
+
+| Tryb | Moment potwierdzenia | Co się stanie po błędzie |
+| --- | --- | --- |
+| Po całym zadaniu | Po skopiowaniu i sprawdzeniu wszystkich wybranych pozycji. To zalecany tryb. | Błąd kopiowania blokuje rozpoczęcie usuwania. Pierwszy błąd w trakcie usuwania zatrzymuje dalsze usuwanie. |
+| Po każdym pliku lub zestawie | Przed rozpoczęciem zadania. Program czeka na skopiowanie widocznych plików o tej samej nazwie bazowej w danym katalogu. | Wcześniejsze usunięcia pozostają w mocy. Program może kontynuować kopiowanie, a dalsze usuwanie jest zablokowane. |
+
+Oba tryby obejmują również istniejące kopie o identycznej treści. Przed usunięciem program ponownie weryfikuje źródło i kopię. Puste pliki, nieznane rozmiary i brak wybranych elementów powiązanego zestawu blokują usuwanie. Parowanie na podstawie nazwy jest przybliżeniem. Urządzenie może odmówić usunięcia. Sprawdź wynik synchronizacji w aplikacji Apple. Program nie opróżnia folderu „Ostatnio usunięte”.
+
+## Prywatność i raporty
+
+Dane dostępowe obsługują Apple i Windows. Aplikacja nie wysyła telemetrii. W `%LOCALAPPDATA%\CopyMyICloude` pozostają ostatni katalog docelowy oraz lokalne raporty JSONL. Przycisk **Raporty** otwiera folder zawierający nazwy plików, ścieżki, wyniki, sumy SHA-256 i komunikaty błędów. Raportu z prywatnymi ścieżkami nie dołączaj do publicznych zgłoszeń.
+
+## Kompilacja lokalna
+
+Wymagany jest Windows x64 z SDK .NET 10. W PowerShell w katalogu repozytorium wykonaj kolejno poniższe polecenia.
+
+```powershell
+dotnet build CopyMyICloude.slnx -c Release
+dotnet run --project Testy -c Release --no-build
+dotnet publish CopyMyICloude/CopyMyICloude.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
+```
+
+Testy korzystają z jednorazowego katalogu tymczasowego. Zestaw obejmuje kolizje nazw, zmiany po weryfikacji, pauzę, anulowanie, przerwany odczyt, usuwanie na sztucznych danych oraz listę 38 000 wpisów. Próba WPD sprawdza interfejsy systemowe i liczbę urządzeń. Transfer z rzeczywistego telefonu, synchronizację z iCloud i zapis na konkretnym NAS trzeba zweryfikować osobno.
+
+Dodatkowo `dotnet run --project Testy -c Release --no-build -- --icloud` sprawdza wykrywanie folderów bez odczytu ich zawartości. Opcja `--okno` zapisuje trzy podglądy interfejsu na danych przykładowych w bieżącym katalogu.
