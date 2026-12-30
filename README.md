@@ -48,7 +48,7 @@ Rozmiar folderu w Windows może różnić się od rozmiaru w iCloud, bo Windows 
 | Bez RAW | W iCloud jest druga wersja zdjęcia, której Windows nie udostępnia. |
 | Niepewny | Brakuje danych potwierdzających oryginał, np. po zmianie formatu bazy przez Apple. |
 
-Oryginały takich plików pobierz z iCloud.com albo przez USB. Tuż przed usunięciem aplikacja ponownie sprawdza dane oryginału. Jedna oznaczona pozycja chroni cały zestaw o tej samej nazwie bazowej. Pobieranie konwertowanego filmu może chwilowo kończyć się błędem iCloud. Aplikacja ponawia je do sześciu razy.
+Oryginały takich plików pobierz z iCloud.com albo przez USB. Tuż przed usunięciem aplikacja ponownie sprawdza dane oryginału. Jedna oznaczona pozycja chroni cały zestaw o tej samej nazwie bazowej. Pobieranie konwertowanego filmu może chwilowo kończyć się błędem iCloud. Aplikacja ponawia je do sześciu razy, a plik bez odpowiedzi iCloud przez 90 sekund oznacza jako błąd i przechodzi dalej.
 
 ## Pusty odczyt lub utrata telefonu
 

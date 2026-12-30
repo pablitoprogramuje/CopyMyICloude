@@ -31,7 +31,7 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
         Size = length;
         Modified = time;
         Offline = false;
-        foreach (var name in new[] { nameof(DisplaySize), nameof(Status), nameof(Ink), nameof(Hint) }) Notify(name);
+        foreach (var name in new[] { nameof(DisplaySize), nameof(OriginalSize), nameof(Status), nameof(Ink), nameof(Hint) }) Notify(name);
     }
     bool Different => Original is { } cloud && (!cloud.Exact || cloud.Size != Size);
     public string OriginalSize => Different ? $"oryg. {Format.Bytes(Original!.Size)}" : "";
@@ -174,6 +174,19 @@ internal sealed class FolderSource(string directory, bool photos = false, string
 
     static bool IsOffline(FileAttributes attributes) => ((int)attributes & 0x00441000) != 0;
 
+    // Odczyt z chmury potrafi nie wrócić wcale. Osobny wątek pozwala wtedy pominąć plik albo zatrzymać zadanie.
+    static void Touch(string path, CancellationToken token)
+    {
+        var probe = Task.Factory.StartNew(() =>
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
+            file.ReadByte();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        if (Task.WaitAny([probe], 90_000, token) < 0)
+            throw new IOException("iCloud nie odpowiedział w ciągu 90 s. Pominięto plik. Spróbuj ponownie później.");
+        probe.GetAwaiter().GetResult();
+    }
+
     // iCloud konwertuje filmy dopiero przy pobieraniu. Zmienia wtedy rozmiar i datę pliku z listy.
     static void Download(Entry item, string path, CancellationToken token)
     {
@@ -182,7 +195,7 @@ internal sealed class FolderSource(string directory, bool photos = false, string
             token.ThrowIfCancellationRequested();
             try
             {
-                using (var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1)) probe.ReadByte();
+                Touch(path, token);
                 using var ready = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
                 item.Adopt(ready.Length, File.GetLastWriteTimeUtc(ready.SafeFileHandle));
                 return;

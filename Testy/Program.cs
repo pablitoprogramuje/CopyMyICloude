@@ -152,7 +152,7 @@ internal static class Program
         var films = Scan(source).Where(x => x.Offline && x.Status == "Konwersja").OrderBy(x => x.Size).Take(3).ToArray();
         var before = films.Select(x => x.Size).ToArray();
         var job = new Transfer(source, Path.Combine(Root, "Filmy"), films, Logs, 3);
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         try { job.Copy(limit.Token); } catch (OperationCanceledException) { Console.WriteLine("Przekroczono czas próby."); }
         for (int i = 0; i < films.Length; i++)
             Console.WriteLine($"{films[i].State}: lista {before[i]}, po pobraniu {films[i].Size}, oryginał {films[i].Original?.Size}, błąd: {(films[i].State == Result.Failed ? films[i].Detail : "brak")}");
