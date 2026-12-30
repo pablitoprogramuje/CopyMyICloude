@@ -500,6 +500,21 @@ internal static class Program
                 try { _ = early.Read(new byte[1], 0, 1); } catch (OperationCanceledException) { }
             }
             Check(SpinWait.SpinUntil(() => FolderSource.Stuck == 0, 5000), "anulowane odczyty nie zajmują limitu");
+            // Zawieszone pobierania wstrzymują tylko kolejne pobierania.
+            using (var blocked16 = new ManualResetEventSlim())
+            {
+                for (int i = 0; i < 16; i++)
+                    try { FolderSource.Limited(() => { blocked16.Wait(); return 0; }, default, 1); } catch (IOException) { }
+                Check(FolderSource.Stuck == 16, "limit zawieszonych pobrań");
+                string ondisk = Directory.CreateDirectory(Path.Combine(Root, "NaDysku")).FullName;
+                File.WriteAllBytes(Path.Combine(ondisk, "a.heic"), [1, 2, 3]);
+                using var disk = new FolderSource(ondisk, true, Path.Combine(Root, "brak.db"));
+                using (var stream = disk.Read(Scan(disk).Single()))
+                    Check(Transfer.Hash(stream, default).SequenceEqual(SHA256.HashData([1, 2, 3])), "plik z dysku mimo zawieszonych pobrań");
+                Throws<IOException>(() => FolderSource.Limited(() => 0, default, 50, true), "nowe pobranie czeka na wolne miejsce");
+                blocked16.Set();
+                Check(FolderSource.Limited(() => 1, default, 5000, true) == 1 && SpinWait.SpinUntil(() => FolderSource.Stuck == 0, 5000), "pobieranie rusza po zwolnieniu miejsca");
+            }
             // Pauza zatrzymuje też przeszukiwanie archiwum.
             int waits = 0;
             var held = new Entry("a.mp4", "a.mp4", 5, null) { Guarded = true, Original = new(900, 0, false, false, false, sign) };

@@ -216,10 +216,15 @@ internal sealed class FolderSource(string directory, bool photos = false, string
     static bool IsOffline(FileAttributes attributes) => ((int)attributes & 0x00441000) != 0;
 
     // Odczyt z chmury potrafi nie wrócić wcale. Osobny wątek pozwala wtedy pominąć plik albo zatrzymać zadanie.
-    internal static T Limited<T>(Func<T> work, CancellationToken token, int limit = 90_000)
+    internal static T Limited<T>(Func<T> work, CancellationToken token, int limit = 90_000, bool download = false)
     {
-        // Porzucone odczyty zajmują wątki do czasu odpowiedzi systemu.
-        if (Volatile.Read(ref stuck) >= 16) throw new IOException("iCloud nie odpowiada na wcześniejsze żądania. Spróbuj ponownie później.");
+        // Porzucone pobierania zajmują wątki do czasu odpowiedzi systemu. Pliki, które już są na dysku, nie czekają na nie.
+        for (long end = Environment.TickCount64 + limit; download && Stuck >= 16;)
+        {
+            if (Environment.TickCount64 >= end) throw new IOException("iCloud nie odpowiada na wcześniejsze żądania. Spróbuj ponownie później.");
+            token.WaitHandle.WaitOne(Math.Min(limit, 500));
+            token.ThrowIfCancellationRequested();
+        }
         var probe = Task.Factory.StartNew(work, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         bool finished = false;
         try { finished = Task.WaitAny([probe], limit, token) == 0; }
@@ -282,7 +287,6 @@ internal sealed class FolderSource(string directory, bool photos = false, string
             ObjectDisposedException.ThrowIf(closed, this);
             if (worker == null)
             {
-                if (Volatile.Read(ref stuck) >= 16) throw new IOException("iCloud nie odpowiada na wcześniejsze żądania. Spróbuj ponownie później.");
                 worker = new Thread(Work) { IsBackground = true, Name = "Odczyt iCloud" };
                 worker.Start();
             }
@@ -339,7 +343,7 @@ internal sealed class FolderSource(string directory, bool photos = false, string
                     using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
                     file.ReadByte();
                     return (file.Length, File.GetLastWriteTimeUtc(file.SafeFileHandle));
-                }, token);
+                }, token, download: true);
                 if (length == 0 && item.Size > 0) throw new EmptySourceException("iCloud zwrócił pusty plik. Spróbuj ponownie później.");
                 item.Adopt(length, time);
                 return;
