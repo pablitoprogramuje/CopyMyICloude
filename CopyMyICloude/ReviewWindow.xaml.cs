@@ -1,0 +1,109 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace CopyMyICloude;
+
+internal sealed class ReviewItem(Receipt receipt, MediaDetails? original) : INotifyPropertyChanged
+{
+    public Receipt Receipt => receipt;
+    public string Name => receipt.Item.Name;
+    public string Group => receipt.Item.ReadyLabel;
+    public string Loss => receipt.Item.Loss;
+    public string Copy { get; private set; } = Format.Bytes(receipt.Item.Size);
+    public string Original { get; } = Describe(receipt.Item.Original!.Size, original) +
+        (receipt.Item.Original.MotionSize > 0 ? $" + film {Format.Bytes(receipt.Item.Original.MotionSize)}" : "");
+    public bool Chosen { get; set { if (field == value) return; field = value; Notify(nameof(Chosen)); } }
+    // Rozdzielczość i kodek kopii pochodzą z zapisanego pliku, nie z bazy iCloud.
+    internal void Fill(MediaDetails copy) { Copy = Describe(receipt.Item.Size, copy); Notify(nameof(Copy)); }
+    internal static string Describe(long size, MediaDetails? media) => string.Join(", ", new[]
+    {
+        Format.Bytes(size), media is { Width: > 0, Height: > 0 } ? $"{media.Width}×{media.Height}" : "",
+        media?.Codec ?? "", media?.Rate > 0 ? $"{media.Rate:0.##} kl./s" : ""
+    }.Where(x => x.Length > 0));
+    public event PropertyChangedEventHandler? PropertyChanged;
+    void Notify(string name) => PropertyChanged?.Invoke(this, new(name));
+}
+
+public partial class ReviewWindow : Window
+{
+    readonly Transfer job;
+    readonly CancellationTokenSource reading = new();
+    internal ReviewItem[] Items { get; }
+    bool batching;
+
+    internal ReviewWindow(Transfer job, Dictionary<string, MediaDetails>? details)
+    {
+        InitializeComponent();
+        this.job = job;
+        Items = job.Pending.Where(x => x.Item.Protected && x.Item.CanApprove)
+            .Select(x => new ReviewItem(x, details?.GetValueOrDefault(x.Item.Id)))
+            .OrderByDescending(x => x.Receipt.Item.Original!.Size).ToArray();
+        List.ItemsSource = Items;
+        int safe = job.Removable(), errors = job.Errors;
+        Safe.Text = $"Pełne, sprawdzone kopie oryginałów: {safe:N0}. Te pliki zostaną usunięte z iCloud po zatwierdzeniu." +
+            (errors > 0 ? $" Plików z błędem kopiowania: {errors:N0}. Pozostaną w iCloud." : "");
+        Info.Text = "Poniższe kopie różnią się od oryginałów. Zaznacz tylko te, których oryginał chcesz usunąć na zawsze. Niezaznaczone pozostaną w iCloud.";
+        foreach (var group in Items.GroupBy(x => x.Group).Prepend(null))
+        {
+            var target = group?.ToArray() ?? Items;
+            var box = new CheckBox { Content = $"{group?.Key ?? "Wszystkie"} ({target.Length:N0})", Margin = new(0, 0, 20, 4), Tag = target };
+            box.Click += (_, _) => Choose(target, box.IsChecked == true);
+            Groups.Children.Add(box);
+        }
+        foreach (var item in Items) item.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(ReviewItem.Chosen) && !batching) Update(); };
+        Loaded += (_, _) => ReadCopies();
+        Closed += (_, _) => reading.Cancel();
+        Update();
+    }
+
+    internal void Choose(IEnumerable<ReviewItem> items, bool value)
+    {
+        batching = true;
+        foreach (var item in items) item.Chosen = value;
+        batching = false;
+        Update();
+    }
+
+    void Update()
+    {
+        foreach (var item in Items) item.Receipt.Item.Approved = item.Chosen;
+        foreach (CheckBox box in Groups.Children)
+        {
+            var target = (ReviewItem[])box.Tag;
+            int number = target.Count(x => x.Chosen);
+            box.IsChecked = number == 0 ? false : number == target.Length ? true : null;
+        }
+        int chosen = Items.Count(x => x.Chosen), total = job.Removable();
+        Summary.Text = $"Zaznaczone oryginały bez pełnej kopii: {chosen:N0}. Usunięcie zwolni w iCloud ok. {Format.Bytes(job.RemovableCloudBytes())}.";
+        Accept.Content = $"Usuń z iCloud: {total:N0}";
+        Accept.IsEnabled = total > 0;
+    }
+
+    async void ReadCopies()
+    {
+        // Kopie mogą leżeć na wolnym udziale sieciowym, dlatego lista jest dostępna od razu.
+        foreach (var item in Items.Where(x => x.Receipt.Item.OriginalSize.Length > 0))
+        {
+            if (reading.IsCancellationRequested) return;
+            var media = await Task.Run(() => MediaDetails.Read(item.Receipt.Path));
+            if (media != null) item.Fill(media);
+        }
+    }
+
+    void ListKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Space || List.SelectedItem is not ReviewItem item) return;
+        item.Chosen = !item.Chosen;
+        e.Handled = true;
+    }
+
+    void AcceptClick(object sender, RoutedEventArgs e)
+    {
+        int chosen = Items.Count(x => x.Chosen);
+        if (chosen > 0 && MessageBox.Show(this, $"Zaznaczono {chosen:N0} oryginałów, których pełnej wersji nie masz w archiwum. Po usunięciu zostaną tylko kopie w innej wersji. Usunięcie obejmie też iPhone’a i inne urządzenia.\n\nUsunąć?",
+            "Potwierdź usunięcie oryginałów", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        DialogResult = true;
+    }
+}

@@ -23,7 +23,41 @@ internal static class PhotoLibrary
         FROM fingerprint_paths f JOIN server_items s ON s.asset_id = f.fingerprint
         """;
 
-    internal static Dictionary<string, CloudOriginal>? Load(string? database = null, string? path = null)
+    internal static Dictionary<string, CloudOriginal>? Load(string? database = null, string? path = null) => Read(
+        path == null ? Query : Query + " WHERE f.path = ?1 COLLATE NOCASE", database, path,
+        row => new CloudOriginal(Number(row, 1), Number(row, 2), Number(row, 3) == 1, Number(row, 4) == 1),
+        // Dwa wpisy dla jednej ścieżki nie pozwalają ustalić, którego oryginału dotyczy plik.
+        item => item with { Ambiguous = true });
+
+    // Parametry oryginałów wyłącznie do pokazania użytkownikowi.
+    internal static Dictionary<string, MediaDetails>? Details(string? database = null) => Read(
+        "SELECT f.path, s.codec, s.videoFrameRate, s.master_rec FROM fingerprint_paths f JOIN server_items s ON s.asset_id = f.fingerprint",
+        database, null, row =>
+        {
+            int length = Bytes(row, 3);
+            var record = new byte[Math.Max(0, length)];
+            if (length > 0) Marshal.Copy(Blob(row, 3), record, 0, length);
+            return new MediaDetails(Dimension(record, "resOriginalWidth"u8), Dimension(record, "resOriginalHeight"u8),
+                Marshal.PtrToStringUni(Text(row, 1)) ?? "", Number(row, 2));
+        }, item => item);
+
+    // Pole rekordu CloudKit: nazwa, a za nią zagnieżdżona liczba w zapisie protobuf.
+    internal static int Dimension(ReadOnlySpan<byte> record, ReadOnlySpan<byte> name)
+    {
+        int start = record.IndexOf(name);
+        if (start < 0) return 0;
+        var field = record[(start + name.Length)..];
+        if (field.Length < 6 || field[0] != 0x12 || field[2] != 0x08 || field[3] != 0x07 || field[4] != 0x20) return 0;
+        long value = 0;
+        for (int i = 5, shift = 0; i < field.Length && shift < 28; i++, shift += 7)
+        {
+            value |= (long)(field[i] & 0x7F) << shift;
+            if ((field[i] & 0x80) == 0) return value <= 100_000 ? (int)value : 0;
+        }
+        return 0;
+    }
+
+    static Dictionary<string, T>? Read<T>(string sql, string? database, string? path, Func<nint, T> parse, Func<T, T> repeated)
     {
         database ??= Database;
         nint db = 0, statement = 0;
@@ -32,16 +66,14 @@ internal static class PhotoLibrary
             if (!File.Exists(database)) return null;
             if (Open(database, out db, 1, 0) != 0) return null;
             BusyTimeout(db, 3000);
-            if (Prepare(db, path == null ? Query : Query + " WHERE f.path = ?1 COLLATE NOCASE", -1, out statement, 0) != 0) return null;
+            if (Prepare(db, sql, -1, out statement, 0) != 0) return null;
             if (path != null && Bind(statement, 1, path, -1, -1) != 0) return null;
-            var found = new Dictionary<string, CloudOriginal>(StringComparer.OrdinalIgnoreCase);
+            var found = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
             int code;
             while ((code = Step(statement)) == 100)
             {
                 if (Marshal.PtrToStringUni(Text(statement, 0)) is not { Length: > 0 } name) continue;
-                var item = new CloudOriginal(Number(statement, 1), Number(statement, 2), Number(statement, 3) == 1, Number(statement, 4) == 1);
-                // Dwa wpisy dla jednej ścieżki nie pozwalają ustalić, którego oryginału dotyczy plik.
-                if (!found.TryAdd(name, item)) found[name] = found[name] with { Ambiguous = true };
+                if (!found.TryAdd(name, parse(statement))) found[name] = repeated(found[name]);
             }
             return code == 101 ? found : null;
         }
@@ -69,6 +101,10 @@ internal static class PhotoLibrary
     static extern nint Text(nint statement, int column);
     [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_column_int64")]
     static extern long Number(nint statement, int column);
+    [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_column_blob")]
+    static extern nint Blob(nint statement, int column);
+    [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_column_bytes")]
+    static extern int Bytes(nint statement, int column);
     [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_finalize")]
     static extern int Finalize(nint statement);
     [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_close_v2")]

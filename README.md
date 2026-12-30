@@ -26,6 +26,10 @@ Aplikacja dla Windows 11 x64 do archiwizowania zdjęć, filmów i plików z iPho
 
 Program pracuje na dokładnie tych plikach, które udostępnia Windows. Nie uzyskuje dostępu do prywatnych katalogów aplikacji iOS. Zestaw widoczny w Windows może nie obejmować wszystkich składników Live Photo, oryginałów sprzed edycji ani albumów i historii zmian. Przy ręcznym wyborze źródła uważnie sprawdź jego ścieżkę.
 
+## Kilka zadań jednocześnie
+
+Każde źródło ma własną listę, folder docelowy i zadanie. Podczas kopiowania z iCloud wybierz po lewej **iPhone przez USB** i uruchom kolejne. Postęp zadań w tle widać przy nazwach źródeł. Pauza i zatrzymanie dotyczą widocznego źródła. W jednym źródle działa jedno zadanie naraz. Zadania dzielą przepustowość dysku i sieci.
+
 ## Pamięć źródła
 
 Po wybraniu **iPhone przez USB** aplikacja odczytuje zajęte i wolne miejsce z urządzenia przez Windows Portable Devices. Przycisk **Odśwież pamięć** powtarza pomiar bez ponownego skanowania zdjęć. W trakcie usuwania aplikacja ponawia odczyt na granicy kolejnych operacji, najwyżej raz na pięć sekund, oraz na końcu. Telefon może zgłaszać zmianę z opóźnieniem. Licznik usuniętych plików pokazuje sumę rozmiarów pozycji, dla których urządzenie zgłosiło powodzenie.
@@ -38,7 +42,9 @@ Pasek iCloud pokazuje rozmiar plików w Windows. Pod nim, dla Zdjęć w iCloud, 
 
 ## Oryginały w Zdjęciach iCloud
 
-Rozmiar folderu w Windows może różnić się od rozmiaru w iCloud, bo Windows nie zawsze udostępnia oryginał. Takie pozycje są oznaczone na liście i **nigdy nie są usuwane z iCloud**. Można je kopiować, a raport zapisuje powód w polu `Note`.
+Rozmiar folderu w Windows może różnić się od rozmiaru w iCloud, bo Windows nie zawsze udostępnia oryginał. Takie pozycje są oznaczone na liście i **pozostają w iCloud, dopóki nie wyrazisz osobnej zgody**. Można je kopiować, a raport zapisuje powód w polu `Note`.
+
+Przy włączonym usuwaniu, po zakończeniu kopiowania, aplikacja pokazuje okno decyzji. Obok siebie widać rozmiar, rozdzielczość, kodek i liczbę klatek kopii oraz oryginału, a także to, co stracisz. Możesz zaznaczyć pojedyncze pliki, całą grupę albo wszystkie. Domyślnie nic nie jest zaznaczone. Zgoda dotyczy tylko bieżącego zadania. Pozycji niepewnych nie można usunąć.
 
 | Oznaczenie | Znaczenie |
 | --- | --- |
@@ -48,7 +54,7 @@ Rozmiar folderu w Windows może różnić się od rozmiaru w iCloud, bo Windows 
 | Bez RAW | W iCloud jest druga wersja zdjęcia, której Windows nie udostępnia. |
 | Niepewny | Brakuje danych potwierdzających oryginał, np. po zmianie formatu bazy przez Apple. |
 
-Oryginały takich plików pobierz z iCloud.com albo przez USB. Tuż przed usunięciem aplikacja ponownie sprawdza dane oryginału. Jedna oznaczona pozycja chroni cały zestaw o tej samej nazwie bazowej. Pobieranie konwertowanego filmu może chwilowo kończyć się błędem iCloud. Aplikacja ponawia je do sześciu razy, a plik bez odpowiedzi iCloud przez 90 sekund oznacza jako błąd i przechodzi dalej.
+Jeśli chcesz zachować pełną jakość, oryginały takich plików pobierz z iCloud.com albo przez USB. Tuż przed usunięciem aplikacja ponownie sprawdza dane oryginału. Jedna oznaczona pozycja chroni cały zestaw o tej samej nazwie bazowej. Pobieranie konwertowanego filmu może chwilowo kończyć się błędem iCloud. Aplikacja ponawia je do sześciu razy, a plik bez odpowiedzi iCloud przez 90 sekund oznacza jako błąd i przechodzi dalej.
 
 ## Pusty odczyt lub utrata telefonu
 
@@ -68,7 +74,7 @@ Komunikat o pustym pliku oznacza, że telefon podał rozmiar, ale nie przekazał
 
 | Tryb | Moment potwierdzenia | Co się stanie po błędzie |
 | --- | --- | --- |
-| Po całym zadaniu | Po skopiowaniu i sprawdzeniu wszystkich wybranych pozycji. To zalecany tryb. | Błąd kopiowania blokuje rozpoczęcie usuwania. Wyjątkiem są pozycje, które i tak pozostają w iCloud, bo Windows nie ma ich oryginału. Pierwszy błąd w trakcie usuwania zatrzymuje dalsze usuwanie. |
+| Po całym zadaniu | Po skopiowaniu i sprawdzeniu wszystkich wybranych pozycji. To zalecany tryb. | Pliki z błędem i ich zestawy pozostają w źródle. Okno potwierdzenia podaje ich liczbę, a usunąć można tylko sprawdzone kopie. Pierwszy błąd w trakcie usuwania zatrzymuje dalsze usuwanie. |
 | Po każdym pliku lub zestawie | Przed rozpoczęciem zadania. Program czeka na skopiowanie widocznych plików o tej samej nazwie bazowej w danym katalogu. | Wcześniejsze usunięcia pozostają w mocy. Program może kontynuować kopiowanie, a dalsze usuwanie jest zablokowane. |
 
 Oba tryby obejmują również istniejące kopie o identycznej treści. Przed usunięciem program ponownie weryfikuje źródło i kopię. Puste pliki, nieznane rozmiary i brak wybranych elementów powiązanego zestawu blokują usuwanie. Parowanie na podstawie nazwy jest przybliżeniem. Urządzenie może odmówić usunięcia. Sprawdź wynik synchronizacji w aplikacji Apple. Program nie opróżnia folderu „Ostatnio usunięte”.
@@ -89,6 +95,6 @@ dotnet publish CopyMyICloude/CopyMyICloude.csproj -c Release -r win-x64 --self-c
 
 Testy korzystają z jednorazowego katalogu tymczasowego. Zestaw obejmuje kolizje nazw, zmiany po weryfikacji, pauzę, anulowanie, przerwany odczyt, usuwanie na sztucznych danych oraz listę 38 000 wpisów. Próba WPD sprawdza interfejsy systemowe i liczbę urządzeń. Transfer z rzeczywistego telefonu, synchronizację z iCloud i zapis na konkretnym NAS trzeba zweryfikować osobno.
 
-Dodatkowo `dotnet run --project Testy -c Release --no-build -- --icloud` sprawdza wykrywanie folderów bez odczytu ich zawartości. Opcja `--okno` zapisuje cztery podglądy interfejsu na danych przykładowych w bieżącym katalogu.
+Dodatkowo `dotnet run --project Testy -c Release --no-build -- --icloud` sprawdza wykrywanie folderów bez odczytu ich zawartości. Opcja `--okno` zapisuje podglądy interfejsu na danych przykładowych w bieżącym katalogu.
 
-Warianty diagnostyki sprzętu wymagają jawnego wywołania. Opcja `--lista usb`, `--lista zdjecia` lub `--lista drive` odczytuje metadane i podaje zbiorcze liczby bez nazw. Opcje `--odczyt usb` oraz `--odczyt zdjecia` dodatkowo odczytują do pamięci do trzech zdjęć o rozmiarze do 16 MB i porównują sumy SHA-256. iCloud może pobrać te zdjęcia do pamięci podręcznej. Opcja `--konwersja` pobiera z iCloud do trzech najmniejszych konwertowanych filmów i kopiuje je do katalogu tymczasowego. Diagnostyka nie usuwa plików użytkownika.
+Warianty diagnostyki sprzętu wymagają jawnego wywołania. Opcja `--lista usb`, `--lista zdjecia` lub `--lista drive` odczytuje metadane i podaje zbiorcze liczby bez nazw. Opcje `--odczyt usb` oraz `--odczyt zdjecia` dodatkowo odczytują do pamięci do trzech zdjęć o rozmiarze do 16 MB i porównują sumy SHA-256. iCloud może pobrać te zdjęcia do pamięci podręcznej. Opcja `--konwersja` pobiera z iCloud do trzech najmniejszych konwertowanych filmów i kopiuje je do katalogu tymczasowego. Opcja `--parametry` ze ścieżką pliku podaje rozdzielczość, kodek i liczbę klatek. Diagnostyka nie usuwa plików użytkownika.

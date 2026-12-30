@@ -46,7 +46,17 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
         { HasAlternative: true } => "iCloud ma drugą wersję tego zdjęcia (np. RAW), której Windows nie udostępnia.",
         _ => null
     };
-    string ReadyLabel => KeepReason == null ? "Gotowy" : Original switch
+    // Zgoda użytkownika dotyczy tylko bieżącego zadania.
+    internal bool Approved { get; set; }
+    internal bool Protected => KeepReason != null && !Approved;
+    internal bool CanApprove => Original is { Ambiguous: false };
+    internal string Loss => Original is not { } cloud ? "Nieznane" : string.Join(", ", new[]
+    {
+        !cloud.Exact ? "Oryginał sprzed edycji" : cloud.Size != Size ? "Oryginalny zapis filmu" : "",
+        cloud.MotionSize > 0 ? "Film Live Photo" : "",
+        cloud.HasAlternative ? "Druga wersja (np. RAW)" : ""
+    }.Where(x => x.Length > 0));
+    internal string ReadyLabel => KeepReason == null ? "Gotowy" : Original switch
     {
         null or { Ambiguous: true } => "Niepewny",
         { Exact: false } => "Inna wersja",
@@ -55,7 +65,7 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
         _ => "Bez RAW"
     };
     public string? Hint => KeepReason is not { } reason ? Detail :
-        (Detail == null || Detail == reason ? "" : Detail + "\n") + reason + " Plik pozostanie w iCloud.";
+        (Detail == null || Detail == reason ? "" : Detail + "\n") + reason + (State == Result.Removed ? " Oryginał usunięto na życzenie." : " Bez osobnej zgody plik pozostanie w iCloud.");
     public Category Kind => Extension switch {
         "JPG" or "JPEG" or "HEIC" or "HEIF" or "DNG" or "TIFF" or "TIF" or "GIF" or "WEBP" or
         "PNG" or "BMP" or "AVIF" or "RAW" or "JXL" => Category.Picture,
@@ -229,7 +239,7 @@ internal sealed class FolderSource(string directory, bool photos = false, string
         var path = Paths.Under(Root, item.Relative);
         Paths.CheckTree(path, allowCloud: true);
         // Zdjęcie mogło zostać zmienione na innym urządzeniu już po odczytaniu listy.
-        if (item.Guarded && (item.KeepReason != null || PhotoLibrary.Find(path, database) != item.Original))
+        if (item.Guarded && (item.Protected || PhotoLibrary.Find(path, database) != item.Original))
             throw new IOException("Dane oryginału w iCloud zmieniły się. Odśwież listę. Plik pozostawiono.");
         Paths.DeleteMatching(path, item, digest, token, beforeDelete);
     }

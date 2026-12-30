@@ -39,6 +39,7 @@ internal static class Program
             if (args.Length == 1 && args[0] == "--okno") { Render(); return 0; }
             if (args is ["--odczyt" or "--lista", "usb" or "zdjecia" or "drive"])
                 return Task.Run(() => Probe(args[1], args[0] == "--odczyt")).GetAwaiter().GetResult();
+            if (args is ["--parametry", _]) { Console.WriteLine(MediaDetails.Read(Path.GetFullPath(args[1]))?.ToString() ?? "brak danych"); return 0; }
             if (args.Length == 1 && args[0] == "--konwersja") return Conversion();
             if (args.Length == 1 && args[0] == "--usb")
             {
@@ -108,6 +109,7 @@ internal static class Program
                 Console.WriteLine($"Oryginały w iCloud: {items.Sum(i => i.Original?.Size ?? 0)}, filmy Live: {items.Sum(i => i.Original?.MotionSize ?? 0)}, można usunąć: {Transfer.Removable(items)}");
                 foreach (var group in items.GroupBy(i => i.Status)) Console.WriteLine($"  {group.Key}: {group.Count()}");
             }
+            if (kind == "zdjecia") Console.WriteLine($"Znana rozdzielczość oryginału: {(PhotoLibrary.Details() ?? []).Values.Count(x => x is { Width: > 0, Height: > 0 })}");
             if (kind == "drive" || !sample) return 0;
             long total = 0;
             int verified = 0;
@@ -255,8 +257,10 @@ internal static class Program
         var entries = Scan(fake);
         var faulty = new Transfer(fake, Path.Combine(Root, "Awaria"), entries, Logs, 1, Cleanup.AtEnd, entries);
         faulty.Copy(default);
-        Check(faulty.Errors == 1 && fake.Deleted.Count == 0, "niepełny odczyt USB");
-        Throws<InvalidOperationException>(() => faulty.Clean(default), "błąd blokuje końcowe usuwanie");
+        Check(faulty.Errors == 1 && fake.Deleted.Count == 0 && faulty.Removable() == 2, "niepełny odczyt USB");
+        faulty.Clean(default);
+        Check(fake.Deleted.SequenceEqual(["a.heic", "c.heic"]) && faulty.Guarded == 1, "po zgodzie usunięte tylko pełne zestawy, błąd chroni swoją parę");
+        fake.Deleted.Clear();
         var live = new Transfer(fake, Path.Combine(Root, "Natychmiast"), entries, Logs, 2, Cleanup.Immediately, entries);
         live.Copy(default);
         Check(live.Errors == 1 && fake.Deleted.SequenceEqual(["a.heic"]), "błąd w grupie blokuje dalsze usuwanie");
@@ -320,6 +324,8 @@ internal static class Program
                 Sql(db, "UPDATE server_items SET orig_size=10 WHERE asset_id='dobry.heic'");
                 continue;
             }
+            Check(job.Pending.Length == list.Length - 1 && job.Guarded == 0, "chronione pozycje czekają na decyzję");
+            job.Clean(default);
             Check(job.Errors == 0 && job.Removed == 1 && job.Guarded == list.Length - 1 && !File.Exists(Item("dobry.heic").Id) &&
                 list.Where(x => x.Name != "dobry.heic").All(x => File.Exists(x.Id)), "usunięty wyłącznie potwierdzony oryginał");
             Check(File.ReadAllLines(job.Report).Any(x => x.Contains("konwersja.mov") && x.Contains("\"Note\":\"")), "raport opisuje wersję inną niż oryginał");
@@ -334,10 +340,45 @@ internal static class Program
             using var cloud = new Simulated { EmptyAt = "a.mov", FailAt = safeFails ? "c.heic" : null };
             var job = new Transfer(cloud, Path.Combine(Root, $"Blad{mode}{safeFails}"), files, Logs, 1, mode, files);
             job.Copy(default);
-            if (mode == Cleanup.AtEnd && safeFails) Throws<InvalidOperationException>(() => job.Clean(default), "błąd oryginału nadal blokuje usuwanie");
-            else if (mode == Cleanup.AtEnd) job.Clean(default);
+            if (mode == Cleanup.AtEnd) { Check(cloud.Deleted.Count == 0, "nic nie znika przed zgodą"); job.Clean(default); }
             Check(job.Errors == (safeFails ? 3 : 2) && job.BlockingErrors == (safeFails ? 1 : 0) &&
-                cloud.Deleted.SequenceEqual(safeFails ? [] : ["c.heic", "d.heic"]), $"błąd chronionego filmu nie wstrzymuje reszty ({mode}, {safeFails})");
+                cloud.Deleted.SequenceEqual(!safeFails ? ["c.heic", "d.heic"] : mode == Cleanup.AtEnd ? ["d.heic"] : []), $"błąd chronionego filmu nie wstrzymuje reszty ({mode}, {safeFails})");
+        }
+        // Zgoda na usunięcie oryginału przy kopii w innej wersji, osobno dla każdej pozycji.
+        foreach (var mode in new[] { Cleanup.AtEnd, Cleanup.Immediately })
+        {
+            CloudOriginal other = new(9, 0, false, false);
+            Entry Make(string name, CloudOriginal? original) => new(name, name, 5, null) { Guarded = true, Original = original };
+            Entry[] files = [Make("a.mp4", other), Make("b.heic", new(5, 0, true, false)), Make("b.mov", other), Make("c.mp4", other), Make("d.jpg", null)];
+            using var cloud = new Simulated { ShortAt = "" };
+            var job = new Transfer(cloud, Path.Combine(Root, "Zgoda" + mode), files, Logs, 1, mode, files);
+            job.Copy(default);
+            Check(cloud.Deleted.Count == 0 && job.Pending.Length == 5 && job.Removable() == 0 && !files[4].CanApprove, $"decyzja dopiero po skopiowaniu ({mode})");
+            files[0].Approved = files[2].Approved = true;
+            Check(job.Removable() == 3 && job.RemovableCloudBytes() == 23, $"zgoda liczona zestawami ({mode})");
+            job.Clean(default);
+            Check(cloud.Deleted.SequenceEqual(["a.mp4", "b.heic", "b.mov"]) && job.Removed == 3 && job.Guarded == 2 && files[3].State == Result.Kept, $"usunięte wyłącznie zaznaczone oryginały ({mode})");
+        }
+        {
+            var edited = Scan(source).Single(x => x.Name == "edycja.mp4");
+            edited.Approved = true;
+            var job = new Transfer(source, Path.Combine(Root, "ZgodaPlik"), [edited], Logs, 1, Cleanup.AtEnd, [edited]);
+            job.Copy(default);
+            job.Clean(default);
+            Check(job.Removed == 1 && !File.Exists(edited.Id) && File.ReadAllText(job.Report).Contains("Usuni"), "zgoda działa też z kontrolą bazy iCloud");
+        }
+        byte[] record = [0x0A, 0x12, 0x0A, 0x10, .. "resOriginalWidth"u8, 0x12, 0x07, 0x08, 0x07, 0x20, 0x80, 0x1E, 0x68, 0x00];
+        Check(PhotoLibrary.Dimension(record, "resOriginalWidth"u8) == 3840 && PhotoLibrary.Dimension(record, "resOriginalHeight"u8) == 0 &&
+            PhotoLibrary.Dimension(record.AsSpan(0, 25), "resOriginalWidth"u8) == 0, "rozdzielczość oryginału z rekordu iCloud");
+        Check(MediaDetails.CodecName(0x34363248) == "H.264" && MediaDetails.CodecName(0) == "", "nazwa kodeka");
+        {
+            // Dwa źródła zapisują w tym samym czasie do jednego archiwum.
+            string shared = Path.Combine(Root, "Wspólne");
+            using Simulated one = new() { ShortAt = "", Prefix = @"iPhone\" }, two = new() { ShortAt = "" };
+            Entry[] first = Scan(one), second = Scan(two);
+            Transfer left = new(one, shared, first, Logs, 1), right = new(two, shared, second, Logs, 1);
+            Task.WaitAll(Task.Run(() => left.Copy(default)), Task.Run(() => right.Copy(default)));
+            Check(left.Errors + right.Errors == 0 && Directory.GetFiles(shared, "*", SearchOption.AllDirectories).Length == 8, "równoległe zadania dwóch źródeł");
         }
         using var missing = new FolderSource(input, true, Path.Combine(Root, "brak.db"));
         Check(Scan(missing).All(x => x.KeepReason != null), "brak bazy iCloud blokuje każde usunięcie");
@@ -409,13 +450,15 @@ internal static class Program
         public List<string> Deleted { get; } = [];
         public void Scan(Action<Entry> add, Action<string> warning, CancellationToken token)
         {
-            foreach (string name in new[] { "a.heic", "b.heic", "b.mov", "c.heic" }) add(new(name, name, 5, null));
+            foreach (string name in new[] { "a.heic", "b.heic", "b.mov", "c.heic" }) add(new(name, Prefix + name, 5, null));
         }
         public Stream Read(Entry item, CancellationToken token = default) =>
             item.Name == LostAt ? throw new System.Runtime.InteropServices.COMException("Rozłączono", unchecked((int)0x802A0002)) :
             item.Name == FailAt ? throw new IOException("Błąd próby") :
-            new MemoryStream(new byte[item.Name == EmptyAt ? 0 : item.Name == "b.mov" ? 2 : 5]);
+            new MemoryStream(new byte[item.Name == EmptyAt ? 0 : item.Name == ShortAt ? 2 : 5]);
         public string? LostAt { get; init; }
+        public string ShortAt { get; init; } = "b.mov";
+        public string Prefix { get; init; } = "";
         public string? FailAt { get; init; }
         public string? EmptyAt { get; init; }
         public bool IsLost(Exception error) => Phone.IsLostCode(error.HResult);
@@ -432,14 +475,15 @@ internal static class Program
         SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
         var app = new App();
         app.InitializeComponent();
-        var window = new MainWindow();
+        var shell = new MainWindow();
+        var window = shell.Current;
         void Capture(string name)
         {
-            var surface = (FrameworkElement)window.Content;
-            surface.Measure(new Size(window.Width, window.Height));
-            surface.Arrange(new Rect(0, 0, window.Width, window.Height));
+            var surface = (FrameworkElement)shell.Content;
+            surface.Measure(new Size(shell.Width, shell.Height));
+            surface.Arrange(new Rect(0, 0, shell.Width, shell.Height));
             surface.UpdateLayout();
-            var target = new RenderTargetBitmap((int)window.Width, (int)window.Height, 96, 96, PixelFormats.Pbgra32);
+            var target = new RenderTargetBitmap((int)shell.Width, (int)shell.Height, 96, 96, PixelFormats.Pbgra32);
             target.Render(surface);
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(target));
@@ -466,8 +510,8 @@ internal static class Program
             new Entry("4", @"Photos\film.mp4", 2_156_000_000, null) { Guarded = true, Original = new(17_126_000_000, 0, false, false) }
         };
         Capture("icloud.png");
-        window.Width = 1000;
-        window.Height = 635;
+        shell.Width = 1000;
+        shell.Height = 635;
         window.DrawPhone(StorageInfo.FromDevice(256_000_000_000, 16_000_000_000), 2_500_000_000);
         window.When.Visibility = Visibility.Visible;
         window.Delete.IsChecked = true;
@@ -476,6 +520,34 @@ internal static class Program
         window.Cancel.Visibility = Visibility.Visible;
         window.Start.Content = "Pauza";
         Capture("male.png");
-        window.Close();
+        shell.Show(SourceKind.Folder);
+        window.ShowActivity(SourceKind.Photos, "45%");
+        shell.Current.ShowActivity(SourceKind.Photos, "45%");
+        shell.Current.ShowActivity(SourceKind.Usb, "pauza");
+        Capture("rownolegle.png");
+        CloudOriginal Cloud(long size, long motion, bool exact) => new(size, motion, exact, false);
+        Entry[] files =
+        [
+            new("1", "film.mp4", 5, null) { Guarded = true, Original = Cloud(17_126_000_000, 0, false) },
+            new("2", "IMG_0002.HEIC", 5, null) { Guarded = true, Original = Cloud(5, 4_100_000, true) },
+            new("3", "IMG_0003.MOV", 5, null) { Guarded = true, Original = Cloud(343_100_000, 0, true) },
+            new("4", "IMG_0004.HEIC", 5, null) { Guarded = true, Original = Cloud(5, 0, true) }
+        ];
+        using var demo = new Simulated { ShortAt = "" };
+        var job = new Transfer(demo, Path.Combine(Root, "Podglad"), files, Logs, 1, Cleanup.AtEnd, files);
+        job.Copy(default);
+        var review = new ReviewWindow(job, new() { ["1"] = new(3840, 2160, "HEVC", 100), ["2"] = new(4032, 3024, "", 0), ["3"] = new(1920, 1080, "HEVC", 30) });
+        review.Items[0].Fill(new(1280, 720, "H.264", 100));
+        review.Choose(review.Items.Where(x => x.Group == "Bez filmu Live"), true);
+        Check(review.Accept.Content.ToString() == "Usuń z iCloud: 2" && files[1].Approved && !files[0].Approved, "okno decyzji liczy tylko zaznaczone");
+        review.Show();
+        review.UpdateLayout();
+        var picture = new RenderTargetBitmap((int)review.ActualWidth, (int)review.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        picture.Render((FrameworkElement)review.Content);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(picture));
+        using (var file = File.Create("decyzja.png")) encoder.Save(file);
+        review.Close();
+        shell.Close();
     }
 }

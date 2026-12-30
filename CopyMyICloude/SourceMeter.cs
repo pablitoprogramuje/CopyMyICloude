@@ -4,7 +4,7 @@ using System.Windows.Media;
 
 namespace CopyMyICloude;
 
-public partial class MainWindow
+public partial class SourceView
 {
     Task deviceWork = Task.CompletedTask;
     int meterVersion;

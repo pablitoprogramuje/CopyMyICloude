@@ -94,13 +94,17 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         if (mode == Cleanup.Immediately)
         {
             // Jeden zapis naraz, aby awaria zatrzymała usuwanie przed kolejną grupą.
+            var waiting = new List<Receipt>();
             foreach (var group in items.GroupBy(Family, StringComparer.OrdinalIgnoreCase))
             {
                 foreach (var entry in group) CopyItem(entry);
-                if (BlockingErrors != 0 || Kept != 0) continue;
-                if (!ready.IsEmpty) RemoveGroup(ready.ToArray(), report, token, ready.Count == group.Count());
+                var copies = ready.ToArray();
                 ready.Clear();
+                // Pozycje wymagające decyzji czekają na pytanie po zakończeniu kopiowania.
+                if (BlockingErrors != 0 || Kept != 0 || copies.Length != group.Count() || copies.Any(x => x.Item.Protected)) waiting.AddRange(copies);
+                else RemoveGroup(copies, report, token, true);
             }
+            foreach (var copy in waiting) ready.Enqueue(copy);
         }
         else
         {
@@ -226,19 +230,32 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
 
     public void Clean(CancellationToken token)
     {
-        if (mode != Cleanup.AtEnd || BlockingErrors != 0 || Completed != Count || ready.Count + Errors != Count || Cleaning || items.Any(i => i.Size <= 0))
+        if (mode == Cleanup.Never || Kept != 0 || Completed != Count || ready.Count + Errors + Removed != Count || Cleaning || items.Any(i => i.Size <= 0))
             throw new InvalidOperationException("Usuwanie wymaga kompletu poprawnych kopii.");
         Cleaning = true;
         using var report = new StreamWriter(Report, true);
-        var sizes = items.GroupBy(Family, StringComparer.OrdinalIgnoreCase).ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
-        foreach (var group in ready.GroupBy(x => Family(x.Item), StringComparer.OrdinalIgnoreCase))
-            if (!RemoveGroup(group.ToArray(), report, token, group.Count() == sizes[group.Key])) break;
+        foreach (var (group, complete) in Groups())
+            if (!RemoveGroup(group, report, token, complete)) break;
     }
+
+    // Skopiowane i sprawdzone pozycje, które wciąż są w źródle.
+    public Receipt[] Pending => ready.ToArray();
+    // Zestaw jest kompletny tylko wtedy, gdy udało się skopiować każdy jego element.
+    (Receipt[] Group, bool Complete)[] Groups()
+    {
+        sizes ??= items.GroupBy(Family, StringComparer.OrdinalIgnoreCase).ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
+        return ready.GroupBy(x => Family(x.Item), StringComparer.OrdinalIgnoreCase)
+            .Select(x => (x.ToArray(), x.Count() == sizes[x.Key])).ToArray();
+    }
+    Dictionary<string, int>? sizes;
+    IEnumerable<Receipt> Allowed() => Groups().Where(x => x.Complete && x.Group.All(y => !y.Item.Protected)).SelectMany(x => x.Group);
+    public int Removable() => Allowed().Count();
+    public long RemovableCloudBytes() => Allowed().Sum(x => x.Item.Original is { } cloud ? cloud.Size + cloud.MotionSize : Math.Max(x.Item.Size, 0));
 
     bool RemoveGroup(Receipt[] group, TextWriter report, CancellationToken token, bool complete)
     {
         // Jedna niepewna pozycja chroni cały zestaw. Nie jest to błąd, więc pozostałe zestawy można usunąć.
-        if (!complete || group.Any(x => x.Item.KeepReason != null))
+        if (!complete || group.Any(x => x.Item.Protected))
         {
             foreach (var copy in group)
             {
