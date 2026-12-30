@@ -23,7 +23,7 @@ To przeliczenie dziesiętnych GB i MB. Podane wartości służą do planowania c
 4. **Wskaż archiwum.** Lokalny katalog, dysk mapowany lub ścieżka UNC, np. `\\NAS\Archiwum\iPhone`. Sprawdzamy dostępność i wolne miejsce. Zachowujemy podkatalogi. Rozłączne źródło i cel chronią przed zapętleniem importu.
 5. **Rozpocznij transfer.** Widać bieżący plik, liczbę ukończonych pozycji, postęp, prędkość zapisu, pozostały czas oraz liczbę błędów. Można wstrzymać, wznowić lub zatrzymać pracę.
 6. **Przejrzyj wynik.** Raport rozdziela nowe kopie, istniejące identyczne pliki, błędy i usunięcia. Ścieżki i sumy kontrolne pozostają lokalnie.
-7. **Opcjonalnie zwolnij miejsce.** Osobne pole wyboru i potwierdzenie po udanym kopiowaniu. Ekran pokazuje źródło, cel, liczbę pozycji oraz ostrzeżenie o synchronizacji między urządzeniami.
+7. **Opcjonalnie zwolnij miejsce.** Domyślnie wyłączone pole wyboru udostępnia dwa tryby. W trybie końcowym potwierdzenie następuje po udanym kopiowaniu. W trybie bieżącym potwierdzenie następuje przed startem, a każdy plik lub komplet powiązanych plików jest usuwany po zweryfikowaniu jego kopii. Anulowanie nie cofa wcześniejszych usunięć. Ekran pokazuje źródło, cel, liczbę pozycji oraz ostrzeżenie o synchronizacji między urządzeniami.
 
 ## Etapy i kryteria odbioru
 
@@ -44,7 +44,7 @@ To przeliczenie dziesiętnych GB i MB. Podane wartości służą do planowania c
 - **iCloud.** Czytamy pliki udostępnione przez iCloud dla Windows. Dostawca pobiera zawartość na żądanie. Potrzeba wolnego miejsca także na dysku pamięci podręcznej. Przy małym dysku pracujemy partiami. Kopia zawiera wersje plików widoczne w Windows. Osobne testy obejmą HEIC, MOV, DNG, AAE, edycje i Live Photos. Albumy, historia zmian i uprawnienia udostępniania wykraczają poza archiwum plików.
 - **Spójność.** Podczas odczytu obliczamy SHA-256 i sprawdzamy długość. Zapisujemy pod unikatową nazwą tymczasową w katalogu docelowym, opróżniamy bufory i ponownie odczytujemy wynik. Dopiero zgodność pozwala nadać nazwę końcową. Identyczną kopię można wykorzystać przy kolejnym uruchomieniu. Różne treści o tej samej nazwie rozróżnia fragment sumy.
 - **Przerwanie.** Zakończone pliki zostają. Po ponownym skanowaniu i wybraniu tego samego celu porównujemy ich zawartość. Niedokończony plik kopiujemy od początku. Po awaryjnym wyłączeniu mogą pozostać pliki `.partial`, które nie są dowodem wykonania kopii.
-- **Usuwanie.** Nie kasujemy katalogów ani nie opróżniamy kosza. Usuwanie po błędzie kopiowania jest zablokowane. Sprawdzamy widoczne pliki towarzyszące o tej samej nazwie bazowej. Przed każdym usunięciem jeszcze raz sprawdzamy zawartość źródła i archiwum. Pierwszy błąd zatrzymuje dalsze usuwanie. Wynik operacji Windows nie potwierdza jeszcze zakończenia synchronizacji na serwerach Apple.
+- **Usuwanie.** Nie kasujemy katalogów ani nie opróżniamy kosza. Błąd blokuje końcowe usuwanie całej partii. W trybie bieżącym błąd zatrzymuje dalsze usuwanie, a wykonane wcześniej operacje pozostają w raporcie. Sprawdzamy widoczne pliki towarzyszące o tej samej nazwie bazowej. Przed każdym usunięciem jeszcze raz sprawdzamy zawartość źródła i archiwum. Pierwszy błąd zatrzymuje dalsze usuwanie. Wynik operacji Windows nie potwierdza jeszcze zakończenia synchronizacji na serwerach Apple.
 - **Ograniczenia.** Synchronizacja iCloud może usunąć zdjęcia również z pozostałych urządzeń. Kopia plików nie gwarantuje zachowania niewidocznych składników biblioteki Apple. Przed porządkowaniem cennych zbiorów zalecamy drugą niezależną kopię i próbne odtworzenie.
 
 ## Plan testów i pomiarów
@@ -57,7 +57,7 @@ To przeliczenie dziesiętnych GB i MB. Podane wartości służą do planowania c
 | Pauza, anulowanie, ponowny start | Ukończone kopie nie są zapisywane ponownie |
 | Utrata USB, brak miejsca, rozłączenie SMB, zmiana źródła | Błąd widoczny w raporcie, brak usuwania po niepełnej kopii |
 | Cel wewnątrz źródła, łącza, błędna nazwa | Operacja zablokowana przed zapisem w niepożądanym miejscu |
-| Próbne usuwanie na danych jednorazowych | Tylko potwierdzone pozycje, żadnego usunięcia po zmianie kopii |
+| Próbne usuwanie na danych jednorazowych | W obu trybach tylko potwierdzone pozycje. Zmiana kopii blokuje usunięcie, przerwanie w trybie bieżącym zachowuje pozostałe źródła |
 | Ten sam zestaw 100 zdjęć i 3 filmów przez USB oraz iCloud na SSD i NAS | Osobne wyniki czasu skanu, transferu i weryfikacji, liczby błędów i zajętości dysku |
 | Przeniesienie pełnej biblioteki | Raport rozlicza każdą pozycję. Przed usunięciem sprawdzamy losowe zdjęcia, filmy i zestawy Live Photo |
 
