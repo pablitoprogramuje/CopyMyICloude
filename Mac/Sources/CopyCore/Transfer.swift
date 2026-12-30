@@ -125,8 +125,10 @@ public final class Transfer: @unchecked Sendable {
         let files = FileManager.default
         let wanted = target(root, item, part)
         let folder = wanted.deletingLastPathComponent()
+        // Kontrola przed utworzeniem folderu, aby łącze w archiwum nie przeniosło zapisu w inne miejsce.
+        try Paths.contained(folder, root)
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard Paths.inside(folder.resolvingSymlinksInPath(), root) else { throw Failure("Folder docelowy zawiera łącze poza archiwum.") }
+        try Paths.contained(folder, root)
         locked { status.current = part.name }
 
         let temp = folder.appendingPathComponent(".cmic-\(UUID().uuidString).partial")
@@ -160,6 +162,7 @@ public final class Transfer: @unchecked Sendable {
         let other = folder.appendingPathComponent("\(stem) (\(digest.hex.prefix(12)))" + (ending.isEmpty ? "" : "." + ending))
         for file in [wanted, other] {
             let placed = try placing.withLock { () throws -> Bool in
+                try Paths.contained(folder, root)
                 if (try? files.attributesOfItem(atPath: file.path)) != nil { return false }
                 try files.moveItem(at: temp, to: file)
                 owned = false

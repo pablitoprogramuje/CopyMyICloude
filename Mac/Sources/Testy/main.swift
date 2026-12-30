@@ -151,6 +151,13 @@ do {
     try Data("treść".utf8).write(to: folder.appendingPathComponent("pod/plik.txt"))
     check(fails { _ = try Paths.prepare(source: folder, destination: folder.appendingPathComponent("cel")) }, "cel wewnątrz źródła")
     check(fails { _ = try Paths.prepare(source: nil, destination: URL(fileURLWithPath: "/Volumes/nie-ma-\(UUID().uuidString)/x")) }, "niepodłączony dysk")
+    let outside = base.appendingPathComponent("obcy"), archive = base.appendingPathComponent("z łączem")
+    for url in [outside, archive] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+    try FileManager.default.createSymbolicLink(at: archive.appendingPathComponent("2026-05"), withDestinationURL: outside)
+    let simulated = Simulated()
+    let linked = job(simulated, [item(simulated, "a", ["a.jpg"], folder: "2026-05/pod")], "z łączem")
+    try linked.copy()
+    check(linked.snapshot.errors == 1 && files("obcy").isEmpty, "łącze w archiwum nie przenosi zapisu")
     let source = FolderSource(folder)
     let list = try source.scan(Control()) { _ in }
     let task = job(source, list, "z folderu")

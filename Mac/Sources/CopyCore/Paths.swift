@@ -30,6 +30,10 @@ public enum Paths {
         return rest.reduce(base.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }
     }
 
+    static func contained(_ folder: URL, _ root: URL) throws {
+        guard inside(resolved(folder), root) else { throw Failure("Folder docelowy zawiera łącze poza archiwum.") }
+    }
+
     /// Kontroluje i tworzy folder docelowy.
     public static func prepare(source: URL?, destination: URL) throws -> URL {
         guard destination.isFileURL, destination.path.hasPrefix("/") else { throw Failure("Wskaż pełną ścieżkę folderu.") }

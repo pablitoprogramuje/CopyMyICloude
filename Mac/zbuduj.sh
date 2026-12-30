@@ -26,7 +26,10 @@ done
 iconutil -c icns "$IKONY" -o "$APP/Contents/Resources/Ikona.icns"
 rm -rf "${IKONY:h}"
 
-codesign --force --sign "${PODPIS:--}" "$APP"
+# Wzmocnione srodowisko blokuje wstrzykniecie obcej biblioteki, ktora przejelaby dostep do Zdjec.
+OPCJE=(--force --options runtime --entitlements Uprawnienia.entitlements)
+[[ -n "${PODPIS:-}" ]] && OPCJE+=(--timestamp)
+codesign "${OPCJE[@]}" --sign "${PODPIS:--}" "$APP"
 codesign --verify --strict "$APP"
 ZIP="wynik/CopyMyICloude-mac-$WERSJA-$(uname -m).zip"
 rm -f "$ZIP"
