@@ -324,6 +324,21 @@ internal static class Program
                 list.Where(x => x.Name != "dobry.heic").All(x => File.Exists(x.Id)), "usunięty wyłącznie potwierdzony oryginał");
             Check(File.ReadAllLines(job.Report).Any(x => x.Contains("konwersja.mov") && x.Contains("\"Note\":\"")), "raport opisuje wersję inną niż oryginał");
         }
+        // Osobny katalog: film chroniony, jego zdjęcie, niezależny oryginał i zwykły plik.
+        foreach (var mode in new[] { Cleanup.AtEnd, Cleanup.Immediately })
+        foreach (bool safeFails in new[] { false, true })
+        {
+            CloudOriginal exact = new(5, 0, true, false), other = new(9, 0, true, false);
+            Entry Make(string name, CloudOriginal original) => new(name, name, 5, null) { Guarded = true, Original = original };
+            Entry[] files = [Make("a.mov", other), Make("b.heic", exact), Make("b.mov", other), Make("c.heic", exact), Make("d.heic", exact)];
+            using var cloud = new Simulated { EmptyAt = "a.mov", FailAt = safeFails ? "c.heic" : null };
+            var job = new Transfer(cloud, Path.Combine(Root, $"Blad{mode}{safeFails}"), files, Logs, 1, mode, files);
+            job.Copy(default);
+            if (mode == Cleanup.AtEnd && safeFails) Throws<InvalidOperationException>(() => job.Clean(default), "błąd oryginału nadal blokuje usuwanie");
+            else if (mode == Cleanup.AtEnd) job.Clean(default);
+            Check(job.Errors == (safeFails ? 3 : 2) && job.BlockingErrors == (safeFails ? 1 : 0) &&
+                cloud.Deleted.SequenceEqual(safeFails ? [] : ["c.heic", "d.heic"]), $"błąd chronionego filmu nie wstrzymuje reszty ({mode}, {safeFails})");
+        }
         using var missing = new FolderSource(input, true, Path.Combine(Root, "brak.db"));
         Check(Scan(missing).All(x => x.KeepReason != null), "brak bazy iCloud blokuje każde usunięcie");
         File.WriteAllText(Path.Combine(Root, "zla.db"), "to nie jest baza");
@@ -398,8 +413,10 @@ internal static class Program
         }
         public Stream Read(Entry item, CancellationToken token = default) =>
             item.Name == LostAt ? throw new System.Runtime.InteropServices.COMException("Rozłączono", unchecked((int)0x802A0002)) :
+            item.Name == FailAt ? throw new IOException("Błąd próby") :
             new MemoryStream(new byte[item.Name == EmptyAt ? 0 : item.Name == "b.mov" ? 2 : 5]);
         public string? LostAt { get; init; }
+        public string? FailAt { get; init; }
         public string? EmptyAt { get; init; }
         public bool IsLost(Exception error) => Phone.IsLostCode(error.HResult);
         public void Remove(Entry item, byte[] digest, CancellationToken token, Action beforeDelete)

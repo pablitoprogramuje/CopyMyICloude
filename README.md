@@ -68,7 +68,7 @@ Komunikat o pustym pliku oznacza, że telefon podał rozmiar, ale nie przekazał
 
 | Tryb | Moment potwierdzenia | Co się stanie po błędzie |
 | --- | --- | --- |
-| Po całym zadaniu | Po skopiowaniu i sprawdzeniu wszystkich wybranych pozycji. To zalecany tryb. | Błąd kopiowania blokuje rozpoczęcie usuwania. Pierwszy błąd w trakcie usuwania zatrzymuje dalsze usuwanie. |
+| Po całym zadaniu | Po skopiowaniu i sprawdzeniu wszystkich wybranych pozycji. To zalecany tryb. | Błąd kopiowania blokuje rozpoczęcie usuwania. Wyjątkiem są pozycje, które i tak pozostają w iCloud, bo Windows nie ma ich oryginału. Pierwszy błąd w trakcie usuwania zatrzymuje dalsze usuwanie. |
 | Po każdym pliku lub zestawie | Przed rozpoczęciem zadania. Program czeka na skopiowanie widocznych plików o tej samej nazwie bazowej w danym katalogu. | Wcześniejsze usunięcia pozostają w mocy. Program może kontynuować kopiowanie, a dalsze usuwanie jest zablokowane. |
 
 Oba tryby obejmują również istniejące kopie o identycznej treści. Przed usunięciem program ponownie weryfikuje źródło i kopię. Puste pliki, nieznane rozmiary i brak wybranych elementów powiązanego zestawu blokują usuwanie. Parowanie na podstawie nazwy jest przybliżeniem. Urządzenie może odmówić usunięcia. Sprawdź wynik synchronizacji w aplikacji Apple. Program nie opróżnia folderu „Ostatnio usunięte”.

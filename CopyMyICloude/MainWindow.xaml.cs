@@ -358,9 +358,9 @@ public partial class MainWindow : Window
             await Task.Run(() => task.Copy(token), token);
             token.ThrowIfCancellationRequested();
             Tick();
-            if (mode == Cleanup.AtEnd && task.Errors == 0 && stale)
+            if (mode == Cleanup.AtEnd && task.BlockingErrors == 0 && stale)
                 Notice("Lista w iCloud zmieniła się podczas kopiowania. Kopie pozostają w archiwum. Odśwież listę przed usuwaniem.");
-            else if (mode == Cleanup.AtEnd && task.Errors == 0 && Transfer.Removable(items) is > 0 and var ready &&
+            else if (mode == Cleanup.AtEnd && task.BlockingErrors == 0 && Transfer.Removable(items) is > 0 and var ready &&
                 Confirm(false, ready, items.Length - ready, dest))
             {
                 clock.Restart();
@@ -452,7 +452,7 @@ public partial class MainWindow : Window
             if (kind == SourceKind.Usb) DrawPhone(job.DeviceSpace ?? lastPhone, deletedSinceScan + job.RemovedBytes);
             else DrawFolder(job.RemovedBytes);
         }
-        int done = job.Cleaning ? job.Removed + job.Guarded : job.Completed;
+        int done = job.Cleaning ? job.Removed + job.Guarded + job.Errors : job.Completed;
         long processed = job.Processed;
         double fraction = job.Cleaning || job.UnknownSizes || job.Total == 0 ? done / (double)job.Count : (double)processed / job.Total;
         double progress = Math.Clamp(fraction * 100, 0, done == job.Count ? 100 : 99.9);

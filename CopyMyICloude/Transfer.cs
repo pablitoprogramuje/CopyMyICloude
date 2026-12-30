@@ -18,7 +18,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     readonly object logLock = new();
     readonly ConcurrentDictionary<Entry, long> partial = new();
     readonly ManualResetEventSlim gate = new(true);
-    int completed, errors, skipped, removed, kept, guarded, empty;
+    int completed, errors, skipped, removed, kept, guarded, empty, blocking;
     long total = items.Sum(i => Math.Max(i.Size, 0));
     long processed, written, removedBytes;
     long nextSpaceCheck;
@@ -28,6 +28,8 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     public int Completed => Volatile.Read(ref completed);
     public int Skipped => Volatile.Read(ref skipped);
     public int Errors => Volatile.Read(ref errors);
+    // Błąd pozycji, która i tak zostaje w iCloud, nie wstrzymuje usuwania pozostałych sprawdzonych plików.
+    public int BlockingErrors => Volatile.Read(ref blocking);
     public int Removed => Volatile.Read(ref removed);
     public int Kept => Volatile.Read(ref kept);
     // Pozycje celowo zachowane, bo Windows nie udostępnia ich oryginału.
@@ -95,8 +97,8 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             foreach (var group in items.GroupBy(Family, StringComparer.OrdinalIgnoreCase))
             {
                 foreach (var entry in group) CopyItem(entry);
-                if (Errors != 0 || Kept != 0) continue;
-                RemoveGroup(ready.ToArray(), report, token);
+                if (BlockingErrors != 0 || Kept != 0) continue;
+                if (!ready.IsEmpty) RemoveGroup(ready.ToArray(), report, token, ready.Count == group.Count());
                 ready.Clear();
             }
         }
@@ -137,6 +139,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             catch (Exception ex) when (source.IsLost(ex))
             {
                 item.State = Result.Failed;
+                Interlocked.Increment(ref blocking);
                 item.Detail = "Utracono połączenie z iPhone’em w trakcie kopiowania.";
                 Interlocked.Increment(ref errors);
                 Log(report, item, null, $"{item.Detail} {ex.Message}");
@@ -146,6 +149,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             catch (Exception ex)
             {
                 if (ex is EmptySourceException) Interlocked.Increment(ref empty);
+                if (item.KeepReason == null) Interlocked.Increment(ref blocking);
                 item.State = Result.Failed;
                 item.Detail = ex.Message;
                 Interlocked.Increment(ref errors);
@@ -222,18 +226,19 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
 
     public void Clean(CancellationToken token)
     {
-        if (mode != Cleanup.AtEnd || Errors != 0 || Completed != Count || ready.Count != Count || Cleaning || items.Any(i => i.Size <= 0))
+        if (mode != Cleanup.AtEnd || BlockingErrors != 0 || Completed != Count || ready.Count + Errors != Count || Cleaning || items.Any(i => i.Size <= 0))
             throw new InvalidOperationException("Usuwanie wymaga kompletu poprawnych kopii.");
         Cleaning = true;
         using var report = new StreamWriter(Report, true);
+        var sizes = items.GroupBy(Family, StringComparer.OrdinalIgnoreCase).ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
         foreach (var group in ready.GroupBy(x => Family(x.Item), StringComparer.OrdinalIgnoreCase))
-            if (!RemoveGroup(group.ToArray(), report, token)) break;
+            if (!RemoveGroup(group.ToArray(), report, token, group.Count() == sizes[group.Key])) break;
     }
 
-    bool RemoveGroup(Receipt[] group, TextWriter report, CancellationToken token)
+    bool RemoveGroup(Receipt[] group, TextWriter report, CancellationToken token, bool complete)
     {
         // Jedna niepewna pozycja chroni cały zestaw. Nie jest to błąd, więc pozostałe zestawy można usunąć.
-        if (group.Any(x => x.Item.KeepReason != null))
+        if (!complete || group.Any(x => x.Item.KeepReason != null))
         {
             foreach (var copy in group)
             {
