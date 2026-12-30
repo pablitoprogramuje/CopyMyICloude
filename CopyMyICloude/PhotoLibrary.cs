@@ -6,7 +6,8 @@ using System.Runtime.InteropServices;
 namespace CopyMyICloude;
 
 // Dane o oryginale w chmurze. Exact oznacza, że Windows udostępnia zasób oryginalny, a nie edycję lub podgląd.
-internal sealed record CloudOriginal(long Size, long MotionSize, bool Exact, bool HasAlternative, bool Ambiguous = false);
+internal sealed record CloudOriginal(long Size, long MotionSize, bool Exact, bool HasAlternative, bool Ambiguous = false,
+    string Signature = "", string MotionSignature = "", long AlternativeSize = 0, string AlternativeSignature = "");
 
 // Odczyt lokalnej bazy iCloud dla Windows. Baza otwierana jest wyłącznie do odczytu.
 // To nieudokumentowany format. Każdy błąd oznacza brak danych, a brak danych blokuje usuwanie.
@@ -19,13 +20,14 @@ internal static class PhotoLibrary
     const string Query = """
         SELECT f.path, s.orig_size, s.compl_size,
                f.asset_key = 'resOriginalRes' AND s.has_edits = 0,
-               s.alt_size > 0
+               s.alt_size, s.orig_fingerprint, s.compl_fingerprint, s.alt_fingerprint
         FROM fingerprint_paths f JOIN server_items s ON s.asset_id = f.fingerprint
         """;
 
     internal static Dictionary<string, CloudOriginal>? Load(string? database = null, string? path = null) => Read(
         path == null ? Query : Query + " WHERE f.path = ?1 COLLATE NOCASE", database, path,
-        row => new CloudOriginal(Number(row, 1), Number(row, 2), Number(row, 3) == 1, Number(row, 4) == 1),
+        row => new CloudOriginal(Number(row, 1), Number(row, 2), Number(row, 3) == 1, Number(row, 4) > 0, false,
+            Word(row, 5), Word(row, 6), Number(row, 4), Word(row, 7)),
         // Dwa wpisy dla jednej ścieżki nie pozwalają ustalić, którego oryginału dotyczy plik.
         item => item with { Ambiguous = true });
 
@@ -40,6 +42,8 @@ internal static class PhotoLibrary
             return new MediaDetails(Dimension(record, "resOriginalWidth"u8), Dimension(record, "resOriginalHeight"u8),
                 Marshal.PtrToStringUni(Text(row, 1)) ?? "", Number(row, 2));
         }, item => item);
+
+    static string Word(nint row, int column) => Marshal.PtrToStringUni(Text(row, column)) ?? "";
 
     // Pole rekordu CloudKit: nazwa, a za nią zagnieżdżona liczba w zapisie protobuf.
     internal static int Dimension(ReadOnlySpan<byte> record, ReadOnlySpan<byte> name)

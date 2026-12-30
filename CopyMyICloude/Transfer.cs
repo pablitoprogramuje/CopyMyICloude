@@ -226,7 +226,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         return Hash(stream, token).SequenceEqual(expected);
     }
 
-    static FileStream OpenCopy(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
+    internal static FileStream OpenCopy(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
 
     public void Clean(CancellationToken token)
     {
@@ -280,6 +280,16 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 locks.Add(archive);
                 if (archive.Length != copy.Item.Size || !Hash(archive, token).SequenceEqual(copy.Hash))
                     throw new IOException("Plik w archiwum zmienił się. Przerwano usuwanie.");
+                if (copy.Item.KeepReason != null && !copy.Item.Approved)
+                    foreach (var part in copy.Item.Archive!)
+                    {
+                        // Oryginał w archiwum sprawdzamy ponownie i blokujemy do końca usuwania.
+                        Paths.CheckTree(part.Path, false);
+                        var original = OpenCopy(part.Path);
+                        locks.Add(original);
+                        if (OriginalArchive.Signature(original, token) != part.Signature)
+                            throw new IOException("Oryginał w archiwum zmienił się. Przerwano usuwanie.");
+                    }
                 if (group.Length > 1)
                 {
                     using var original = source.Read(copy.Item, token);
@@ -296,7 +306,8 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 copy.Item.State = Result.Removed;
                 Interlocked.Add(ref removedBytes, copy.Item.Size);
                 Interlocked.Increment(ref removed);
-                Log(report, copy.Item, copy);
+                Log(report, copy.Item, copy, null, copy.Item is { KeepReason: not null, Approved: false, Archive: { } parts }
+                    ? "Oryginał w archiwum: " + string.Join("; ", parts.Select(x => x.Path)) : null);
                 if (source is Phone phone && Environment.TickCount64 >= nextSpaceCheck)
                 {
                     // Używamy istniejącego połączenia pomiędzy operacjami na urządzeniu.

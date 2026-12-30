@@ -13,6 +13,7 @@ public partial class SourceView : UserControl
 {
     readonly MainWindow shell;
     bool opened;
+    volatile string? phase;
     static readonly string Settings = Paths.Settings;
     static readonly string LogDir = Path.Combine(Settings, "Raporty");
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(300) };
@@ -404,6 +405,7 @@ public partial class SourceView : UserControl
             foreach (var item in items)
             {
                 item.Approved = false;
+                item.Archive = null;
                 if (item.State == Result.Removed) item.Chosen = false;
             }
             batching = false;
@@ -423,6 +425,18 @@ public partial class SourceView : UserControl
     // Pełne kopie wymagają jednego potwierdzenia. O każdą inną wersję pytamy osobno, z porównaniem do oryginału.
     async Task<bool> Approve(Transfer task, string dest)
     {
+        var token = active!.Token;
+        if (task.Pending.Any(x => x.Item.Protected && x.Item.CanApprove))
+        {
+            try
+            {
+                phase = "Szukam oryginałów w archiwum";
+                await Task.Run(() => OriginalArchive.Match(task.Pending.Select(x => x.Item), Paths.Normal(dest),
+                    name => phase = $"Sprawdzam oryginał w archiwum  •  {name}", token), token);
+            }
+            catch (IOException ex) { Notice("Nie udało się przeszukać archiwum. Oryginały pozostaną chronione.\n\n" + ex.Message); }
+            finally { phase = null; }
+        }
         if (task.Pending.Any(x => x.Item.Protected && x.Item.CanApprove))
         {
             var details = await Task.Run(() => PhotoLibrary.Details());
@@ -507,7 +521,7 @@ public partial class SourceView : UserControl
             $"{Format.Bytes((long)((job.Written - first.Bytes) / Math.Max(.1, now - first.Time)))}/s";
         Eta.Text = fraction > 0 && !job.Paused ? Format.Duration(now * (1 - fraction) / fraction) : "—";
         string amount = job.UnknownSizes ? $"Zapisano {Format.Bytes(job.Written)}" : $"{Format.Bytes(processed)} z {Format.Bytes(job.Total)}";
-        Status.Text = job.Paused ? "Pauza po bieżącej operacji" : job.Cleaning ? $"Usuwanie po sprawdzeniu  •  {job.Current}" :
+        Status.Text = phase != null ? phase : job.Paused ? "Pauza po bieżącej operacji" : job.Cleaning ? $"Usuwanie po sprawdzeniu  •  {job.Current}" :
             $"{amount}  •  Błędy: {job.Errors}  •  {job.Current}";
     }
 

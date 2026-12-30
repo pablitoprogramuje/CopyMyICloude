@@ -48,7 +48,22 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
     };
     // Zgoda użytkownika dotyczy tylko bieżącego zadania.
     internal bool Approved { get; set; }
-    internal bool Protected => KeepReason != null && !Approved;
+    // Części oryginału znalezione w archiwum po zgodnym podpisie treści. Dotyczy bieżącego zadania.
+    internal ArchivedPart[]? Archive { get; set; }
+    internal bool Protected => KeepReason != null && !Approved && Archive == null;
+    // Czego brakuje w kopii z Windows, aby mieć w archiwum całość z iCloud.
+    internal MissingPart[] Missing
+    {
+        get
+        {
+            if (Original is not { } cloud) return [];
+            var parts = new List<MissingPart>();
+            if (!cloud.Exact || cloud.Size != Size) parts.Add(new(cloud.Size, cloud.Signature));
+            if (cloud.MotionSize > 0) parts.Add(new(cloud.MotionSize, cloud.MotionSignature));
+            if (cloud.HasAlternative) parts.Add(new(cloud.AlternativeSize, cloud.AlternativeSignature));
+            return parts.ToArray();
+        }
+    }
     internal bool CanApprove => Original is { Ambiguous: false };
     internal string Loss => Original is not { } cloud ? "Nieznane" : string.Join(", ", new[]
     {

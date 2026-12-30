@@ -40,6 +40,17 @@ internal static class Program
             if (args is ["--odczyt" or "--lista", "usb" or "zdjecia" or "drive"])
                 return Task.Run(() => Probe(args[1], args[0] == "--odczyt")).GetAwaiter().GetResult();
             if (args is ["--parametry", _]) { Console.WriteLine(MediaDetails.Read(Path.GetFullPath(args[1]))?.ToString() ?? "brak danych"); return 0; }
+            if (args is ["--oryginaly", _])
+            {
+                using var library = new FolderSource(Cloud.Locations(SourceKind.Photos).First(Directory.Exists), true);
+                var entries = Scan(library);
+                var clock = Stopwatch.StartNew();
+                int found = OriginalArchive.Match(entries, Path.GetFullPath(args[1]), _ => { }, default);
+                Console.WriteLine($"Chronione: {entries.Count(x => x.KeepReason != null)}, oryginał w archiwum: {found}, czas {clock.Elapsed.TotalSeconds:0} s");
+                foreach (var entry in entries.Where(x => x.Archive != null))
+                    Console.WriteLine($"  {entry.Status}, {Format.Bytes(entry.Original!.Size)}, części: {entry.Archive!.Length}");
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--konwersja") return Conversion();
             if (args.Length == 1 && args[0] == "--usb")
             {
@@ -294,12 +305,12 @@ internal static class Program
             ("raw.jpg", 10, 10, 0, "resOriginalRes", 0, 70), ("para.heic", 10, 10, 0, "resOriginalRes", 0, 0),
             ("para.mov", 23, 10, 0, "resOriginalRes", 0, 0)
         };
-        var sql = new System.Text.StringBuilder("CREATE TABLE server_items(asset_id,orig_size,compl_size,has_edits,alt_size);CREATE TABLE fingerprint_paths(fingerprint,asset_key,path);");
+        var sql = new System.Text.StringBuilder("CREATE TABLE server_items(asset_id,orig_size,compl_size,has_edits,alt_size,orig_fingerprint,compl_fingerprint,alt_fingerprint);CREATE TABLE fingerprint_paths(fingerprint,asset_key,path);");
         foreach (var r in rows)
         {
             string file = Path.Combine(input, r.Name);
             File.WriteAllBytes(file, RandomNumberGenerator.GetBytes(r.Local));
-            sql.Append($"INSERT INTO server_items VALUES('{r.Name}',{r.Original},{r.Motion},{r.Edits},{r.Alternative});INSERT INTO fingerprint_paths VALUES('{r.Name}','{r.Key}','{file}');");
+            sql.Append($"INSERT INTO server_items VALUES('{r.Name}',{r.Original},{r.Motion},{r.Edits},{r.Alternative},'','','');INSERT INTO fingerprint_paths VALUES('{r.Name}','{r.Key}','{file}');");
         }
         File.WriteAllText(Path.Combine(input, "nieznany.jpg"), "x");
         Sql(db, sql.ToString());
@@ -366,6 +377,34 @@ internal static class Program
             job.Copy(default);
             job.Clean(default);
             Check(job.Removed == 1 && !File.Exists(edited.Id) && File.ReadAllText(job.Report).Contains("Usuni"), "zgoda działa też z kontrolą bazy iCloud");
+        }
+        foreach (string change in new[] { "", "treść", "brak filmu" })
+        {
+            string archive = Path.Combine(Root, "Archiwum" + change), manual = Directory.CreateDirectory(Path.Combine(archive, "Pobrane")).FullName;
+            byte[] whole = RandomNumberGenerator.GetBytes(900), motion = RandomNumberGenerator.GetBytes(70), decoy = RandomNumberGenerator.GetBytes(900);
+            string Sign(byte[] bytes) => OriginalArchive.Signature(new MemoryStream(bytes), default);
+            Entry Make(string name, CloudOriginal original) => new(name, name, 5, null) { Guarded = true, Original = original };
+            Entry[] files =
+            [
+                Make("a.mp4", new(900, 0, false, false, false, Sign(whole))),
+                Make("b.heic", new(5, 70, true, false, false, "", Sign(motion))),
+                Make("c.mp4", new(900, 0, false, false, false, Sign(RandomNumberGenerator.GetBytes(900)))),
+                Make("d.mp4", new(900, 0, false, false, false, "nieznany podpis"))
+            ];
+            File.WriteAllBytes(Path.Combine(manual, "0.mp4"), decoy);
+            File.WriteAllBytes(Path.Combine(manual, "oryginal.mp4"), whole);
+            if (change != "brak filmu") File.WriteAllBytes(Path.Combine(manual, "live.mov"), motion);
+            using var cloud = new Simulated { ShortAt = "" };
+            var job = new Transfer(cloud, archive, files, Logs, 1, Cleanup.AtEnd, files);
+            job.Copy(default);
+            int expected = change == "brak filmu" ? 1 : 2;
+            Check(OriginalArchive.Match(files, archive, _ => { }, default) == expected && job.Removable() == expected &&
+                files[2].Protected && files[3].Protected, $"oryginał rozpoznany tylko po podpisie ({change})");
+            if (change == "treść") File.WriteAllBytes(Path.Combine(manual, "oryginal.mp4"), decoy);
+            job.Clean(default);
+            Check(change == "treść" ? job.Kept == 1 && cloud.Deleted.Count == 0 : cloud.Deleted.SequenceEqual(expected == 2 ? ["a.mp4", "b.heic"] : ["a.mp4"]),
+                $"usuwanie po ponownej kontroli oryginału ({change})");
+            if (change == "") Check(File.ReadAllLines(job.Report).Count(x => x.Contains("oryginal.mp4") || x.Contains("live.mov")) == 2, "raport wskazuje oryginał w archiwum");
         }
         byte[] record = [0x0A, 0x12, 0x0A, 0x10, .. "resOriginalWidth"u8, 0x12, 0x07, 0x08, 0x07, 0x20, 0x80, 0x1E, 0x68, 0x00];
         Check(PhotoLibrary.Dimension(record, "resOriginalWidth"u8) == 3840 && PhotoLibrary.Dimension(record, "resOriginalHeight"u8) == 0 &&

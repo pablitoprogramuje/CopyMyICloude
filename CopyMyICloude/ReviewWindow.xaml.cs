@@ -42,9 +42,11 @@ public partial class ReviewWindow : Window
             .OrderByDescending(x => x.Receipt.Item.Original!.Size).ToArray();
         List.ItemsSource = Items;
         int safe = job.Removable(), errors = job.Errors;
-        Safe.Text = $"Pełne, sprawdzone kopie oryginałów: {safe:N0}. Te pliki zostaną usunięte z iCloud po zatwierdzeniu." +
+        int archived = job.Pending.Count(x => x.Item.Archive != null);
+        Safe.Text = $"Pełne, sprawdzone kopie oryginałów: {safe:N0}" +
+            (archived > 0 ? $", w tym {archived:N0} z oryginałem znalezionym w archiwum po podpisie treści" : "") + $". Te pliki zostaną usunięte z iCloud po zatwierdzeniu." +
             (errors > 0 ? $" Plików z błędem kopiowania: {errors:N0}. Pozostaną w iCloud." : "");
-        Info.Text = "Poniższe kopie różnią się od oryginałów. Zaznacz tylko te, których oryginał chcesz usunąć na zawsze. Niezaznaczone pozostaną w iCloud.";
+        Info.Text = "Poniższe kopie różnią się od oryginałów, a w folderze docelowym nie ma pełnej wersji. Zaznacz tylko te, których oryginał chcesz usunąć na zawsze. Niezaznaczone pozostaną w iCloud.";
         foreach (var group in Items.GroupBy(x => x.Group).Prepend(null))
         {
             var target = group?.ToArray() ?? Items;

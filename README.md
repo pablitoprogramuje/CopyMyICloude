@@ -54,6 +54,10 @@ Przy włączonym usuwaniu, po zakończeniu kopiowania, aplikacja pokazuje okno d
 | Bez RAW | W iCloud jest druga wersja zdjęcia, której Windows nie udostępnia. |
 | Niepewny | Brakuje danych potwierdzających oryginał, np. po zmianie formatu bazy przez Apple. |
 
+### Oryginały zgrane inną drogą
+
+Przed oknem decyzji aplikacja przeszukuje folder docelowy wraz z podfolderami. Porównuje pliki o rozmiarze oryginału z podpisem treści zapisanym przez iCloud. Zgodny plik, np. zgrany przez USB albo pobrany z iCloud.com, uznaje za pełną kopię niezależnie od nazwy. Dla Live Photo potrzebna jest też część filmowa. Pobrane archiwum ZIP trzeba wcześniej rozpakować do folderu docelowego. Tuż przed usunięciem podpis jest liczony ponownie. Raport podaje ścieżkę znalezionego oryginału. Przy edytowanych plikach w archiwum zostaje oryginał oraz wersja po edycji udostępniona przez Windows.
+
 Jeśli chcesz zachować pełną jakość, oryginały takich plików pobierz z iCloud.com albo przez USB. Tuż przed usunięciem aplikacja ponownie sprawdza dane oryginału. Jedna oznaczona pozycja chroni cały zestaw o tej samej nazwie bazowej. Pobieranie konwertowanego filmu może chwilowo kończyć się błędem iCloud. Aplikacja ponawia je do sześciu razy, a plik bez odpowiedzi iCloud przez 90 sekund oznacza jako błąd i przechodzi dalej.
 
 ## Pusty odczyt lub utrata telefonu
@@ -97,4 +101,4 @@ Testy korzystają z jednorazowego katalogu tymczasowego. Zestaw obejmuje kolizje
 
 Dodatkowo `dotnet run --project Testy -c Release --no-build -- --icloud` sprawdza wykrywanie folderów bez odczytu ich zawartości. Opcja `--okno` zapisuje podglądy interfejsu na danych przykładowych w bieżącym katalogu.
 
-Warianty diagnostyki sprzętu wymagają jawnego wywołania. Opcja `--lista usb`, `--lista zdjecia` lub `--lista drive` odczytuje metadane i podaje zbiorcze liczby bez nazw. Opcje `--odczyt usb` oraz `--odczyt zdjecia` dodatkowo odczytują do pamięci do trzech zdjęć o rozmiarze do 16 MB i porównują sumy SHA-256. iCloud może pobrać te zdjęcia do pamięci podręcznej. Opcja `--konwersja` pobiera z iCloud do trzech najmniejszych konwertowanych filmów i kopiuje je do katalogu tymczasowego. Opcja `--parametry` ze ścieżką pliku podaje rozdzielczość, kodek i liczbę klatek. Diagnostyka nie usuwa plików użytkownika.
+Warianty diagnostyki sprzętu wymagają jawnego wywołania. Opcja `--lista usb`, `--lista zdjecia` lub `--lista drive` odczytuje metadane i podaje zbiorcze liczby bez nazw. Opcje `--odczyt usb` oraz `--odczyt zdjecia` dodatkowo odczytują do pamięci do trzech zdjęć o rozmiarze do 16 MB i porównują sumy SHA-256. iCloud może pobrać te zdjęcia do pamięci podręcznej. Opcja `--konwersja` pobiera z iCloud do trzech najmniejszych konwertowanych filmów i kopiuje je do katalogu tymczasowego. Opcja `--parametry` ze ścieżką pliku podaje rozdzielczość, kodek i liczbę klatek. Opcja `--oryginaly` ze ścieżką archiwum podaje liczbę rozpoznanych oryginałów. Diagnostyka nie usuwa plików użytkownika.
