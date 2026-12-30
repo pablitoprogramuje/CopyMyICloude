@@ -454,12 +454,13 @@ public partial class SourceView : UserControl
         return ready > 0 && Confirm(false, ready, 0, dest, task.Errors, task.Count - task.Removed - task.Errors - ready);
     }
 
-    void Begin()
+    internal void Begin()
     {
         active = new();
         MeterAction.IsEnabled = kind != SourceKind.Usb;
         Options.IsEnabled = Tools.IsEnabled = ScanButton.IsEnabled = ClearSelection.IsEnabled = false;
-        Files.IsHitTestVisible = Files.IsEnabled = false;
+        // Listę można przewijać w trakcie zadania. Blokujemy tylko zmianę zaznaczenia.
+        Files.Tag = false;
         Start.Visibility = job == null ? Visibility.Collapsed : Visibility.Visible;
         Start.Content = "Pauza";
         Cancel.Visibility = Visibility.Visible;
@@ -472,7 +473,7 @@ public partial class SourceView : UserControl
         Tick();
     }
 
-    void Finish()
+    internal void Finish()
     {
         timer.Stop();
         if (job == null) Percent.Text = "0%";
@@ -480,7 +481,8 @@ public partial class SourceView : UserControl
         active = null;
         MeterAction.IsEnabled = true;
         job = null;
-        Options.IsEnabled = ScanButton.IsEnabled = Files.IsHitTestVisible = Files.IsEnabled = true;
+        Options.IsEnabled = ScanButton.IsEnabled = true;
+        Files.Tag = true;
         Tools.IsEnabled = all.Count != 0;
         Cancel.Visibility = Visibility.Collapsed;
         Bar.IsIndeterminate = false;

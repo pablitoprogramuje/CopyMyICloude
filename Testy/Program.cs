@@ -744,6 +744,33 @@ internal static class Program
         shell.Current.ShowActivity(SourceKind.Photos, "45%");
         shell.Current.ShowActivity(SourceKind.Usb, "pauza");
         Capture("rownolegle.png");
+        // W trakcie zadania lista się przewija, ale zaznaczenia nie można zmienić.
+        var view = shell.Current;
+        view.Files.ItemsSource = Catalog();
+        view.Empty.Visibility = Visibility.Collapsed;
+        ((Window)shell).Show();
+        view.Begin();
+        Capture("wtrakcie.png");
+        static IEnumerable<T> Inside<T>(DependencyObject parent) where T : DependencyObject
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = VisualTreeHelper.GetChild(parent, i);
+                if (child is T match) yield return match;
+                foreach (var x in Inside<T>(child)) yield return x;
+            }
+        }
+        var middle = new Point(view.Files.ActualWidth / 2, view.Files.ActualHeight / 2);
+        var scroller = Inside<System.Windows.Controls.ScrollViewer>(view.Files).First();
+        Check(view.Files.InputHitTest(middle) is UIElement, "lista reaguje na mysz podczas zadania");
+        ((UIElement)view.Files.InputHitTest(middle)).RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(
+            System.Windows.Input.Mouse.PrimaryDevice, 0, -1200) { RoutedEvent = UIElement.MouseWheelEvent });
+        Capture("przewinieta.png");
+        Check(scroller.VerticalOffset > 0, "kółko myszy przewija listę podczas zadania");
+        var boxes = Inside<System.Windows.Controls.CheckBox>(view.Files).ToArray();
+        Check(boxes.Length > 0 && boxes.All(x => !x.IsEnabled), "zaznaczenie zablokowane podczas zadania");
+        view.Finish();
+        Check(Inside<System.Windows.Controls.CheckBox>(view.Files).All(x => x.IsEnabled), "zaznaczenie odblokowane po zadaniu");
         CloudOriginal Cloud(long size, long motion, bool exact) => new(size, motion, exact, false, false, Zeros);
         Entry[] files =
         [

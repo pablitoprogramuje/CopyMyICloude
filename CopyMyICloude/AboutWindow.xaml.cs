@@ -16,6 +16,7 @@ public partial class AboutWindow : Window
 
     internal static readonly Release[] Releases =
     [
+        new("1.5.7", "Listę plików można przewijać podczas kopiowania."),
         new("1.5.6", "Zawieszone pobieranie filmów z iCloud nie blokuje już zdjęć, które są na dysku."),
         new("1.5.5", "Treść porównywana z podpisem iCloud już przy kopiowaniu. Czytelniejsze podsumowanie przed usunięciem."),
         new("1.5.4", "Bez podpisu treści oryginał pozostaje chroniony. Skład zestawu sprawdzany tuż przed usunięciem."),
