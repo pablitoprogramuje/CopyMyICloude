@@ -56,7 +56,7 @@ Przy włączonym usuwaniu, po zakończeniu kopiowania, aplikacja pokazuje okno d
 
 ### Oryginały zgrane inną drogą
 
-Przed oknem decyzji aplikacja przeszukuje folder docelowy wraz z podfolderami. Porównuje pliki o rozmiarze oryginału z podpisem treści zapisanym przez iCloud. Zgodny plik, np. zgrany przez USB albo pobrany z iCloud.com, uznaje za pełną kopię niezależnie od nazwy. Dla Live Photo potrzebna jest też część filmowa. Pobrane archiwum ZIP trzeba wcześniej rozpakować do folderu docelowego. Tuż przed usunięciem podpis jest liczony ponownie. Raport podaje ścieżkę znalezionego oryginału. Przy edytowanych plikach w archiwum zostaje oryginał oraz wersja po edycji udostępniona przez Windows.
+Przed oknem decyzji aplikacja przeszukuje folder docelowy wraz z podfolderami. Porównuje pliki o rozmiarze oryginału z podpisem treści zapisanym przez iCloud. Ten sam podpis musi mieć każda kopia uznana za pełną. Zgodny plik, np. zgrany przez USB albo pobrany z iCloud.com, uznaje za pełną kopię niezależnie od nazwy. Dla Live Photo potrzebna jest też część filmowa. Pobrane archiwum ZIP trzeba wcześniej rozpakować do folderu docelowego. Tuż przed usunięciem podpis jest liczony ponownie. Raport podaje ścieżkę znalezionego oryginału. Przy edytowanych plikach w archiwum zostaje oryginał oraz wersja po edycji udostępniona przez Windows.
 
 Jeśli chcesz zachować pełną jakość, oryginały takich plików pobierz z iCloud.com albo przez USB. Tuż przed usunięciem aplikacja ponownie sprawdza dane oryginału. Jedna oznaczona pozycja chroni cały zestaw o tej samej nazwie bazowej. Pobieranie konwertowanego filmu może chwilowo kończyć się błędem iCloud. Aplikacja ponawia je do sześciu razy, a plik bez odpowiedzi iCloud przez 90 sekund oznacza jako błąd i przechodzi dalej.
 

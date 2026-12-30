@@ -45,11 +45,12 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     public bool Paused => !gate.IsSet;
     public void Pause(bool pause) { if (pause) gate.Reset(); else gate.Set(); }
 
-    static string Family(Entry e)
+    static string Family(Entry e) => Family(e.Relative);
+    static string Family(string relative)
     {
-        var stem = Path.GetFileNameWithoutExtension(e.Name);
+        var stem = Path.GetFileNameWithoutExtension(relative);
         if (stem.StartsWith("IMG_E", StringComparison.OrdinalIgnoreCase)) stem = "IMG_" + stem[5..];
-        return Path.Combine(e.Folder, stem);
+        return Path.Combine(Path.GetDirectoryName(relative) ?? "", stem);
     }
 
     public static void CheckGroups(IEnumerable<Entry> all, Entry[] selected)
@@ -95,13 +96,15 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         {
             // Jeden zapis naraz, aby awaria zatrzymała usuwanie przed kolejną grupą.
             var waiting = new List<Receipt>();
+            // Pobranie może zmienić ocenę pliku. Bez pytania usuwamy tylko to, co obejmowała zgoda przed startem.
+            var agreed = items.Where(x => x.KeepReason == null).ToHashSet();
             foreach (var group in items.GroupBy(Family, StringComparer.OrdinalIgnoreCase))
             {
                 foreach (var entry in group) CopyItem(entry);
                 var copies = ready.ToArray();
                 ready.Clear();
                 // Pozycje wymagające decyzji czekają na pytanie po zakończeniu kopiowania.
-                if (BlockingErrors != 0 || Kept != 0 || copies.Length != group.Count() || copies.Any(x => x.Item.Protected)) waiting.AddRange(copies);
+                if (BlockingErrors != 0 || Kept != 0 || copies.Length != group.Count() || copies.Any(x => x.Item.Protected || !agreed.Contains(x.Item))) waiting.AddRange(copies);
                 else RemoveGroup(copies, report, token, true);
             }
             foreach (var copy in waiting) ready.Enqueue(copy);
@@ -140,7 +143,8 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 if (receipt.Existing) Interlocked.Increment(ref skipped);
             }
             catch (OperationCanceledException) { item.State = Result.Waiting; throw; }
-            catch (Exception ex) when (source.IsLost(ex))
+            // Błędy dysku docelowego mają te same kody, ale nie pochodzą z interfejsu urządzenia.
+            catch (Exception ex) when (ex is not (IOException or UnauthorizedAccessException) && source.IsLost(ex))
             {
                 item.State = Result.Failed;
                 Interlocked.Increment(ref blocking);
@@ -199,9 +203,23 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             item.State = Result.Checking;
             if (!Matches(temp, calculated, token)) throw new IOException("Kopia ma inną sumę SHA-256.");
             Wait(token);
-            File.Move(temp, target, false);
-            owned = false;
-            return new(item, target, calculated, false);
+            // Równoległe zadanie mogło w międzyczasie zająć nazwę.
+            string variant = Path.Combine(Path.GetDirectoryName(target)!,
+                $"{Path.GetFileNameWithoutExtension(item.Name)} ({Convert.ToHexString(calculated)[..12]}){Path.GetExtension(item.Name)}");
+            foreach (string name in new[] { target, variant }.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    File.Move(temp, name, false);
+                    owned = false;
+                    return new(item, name, calculated, false);
+                }
+                catch (IOException) when (File.Exists(name))
+                {
+                    if (Matches(name, calculated, token)) return new(item, name, calculated, true);
+                }
+            }
+            throw new IOException("Obie nazwy są zajęte przez różne pliki. Wybierz inny folder.");
         }
         finally
         {
@@ -232,6 +250,8 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     {
         if (mode == Cleanup.Never || Kept != 0 || Completed != Count || ready.Count + Errors + Removed != Count || Cleaning || items.Any(i => i.Size <= 0))
             throw new InvalidOperationException("Usuwanie wymaga kompletu poprawnych kopii.");
+        if (mode == Cleanup.Immediately && BlockingErrors != 0)
+            throw new InvalidOperationException("Błąd kopiowania zablokował dalsze usuwanie w tym trybie.");
         Cleaning = true;
         using var report = new StreamWriter(Report, true);
         foreach (var (group, complete) in Groups())
@@ -250,7 +270,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     Dictionary<string, int>? sizes;
     IEnumerable<Receipt> Allowed() => Groups().Where(x => x.Complete && x.Group.All(y => !y.Item.Protected)).SelectMany(x => x.Group);
     public int Removable() => Allowed().Count();
-    public long RemovableCloudBytes() => Allowed().Sum(x => x.Item.Original is { } cloud ? cloud.Size + cloud.MotionSize : Math.Max(x.Item.Size, 0));
+    public long RemovableCloudBytes() => Allowed().Sum(x => x.Item.Original is { } cloud ? cloud.Size + cloud.MotionSize + cloud.AlternativeSize : Math.Max(x.Item.Size, 0));
 
     bool RemoveGroup(Receipt[] group, TextWriter report, CancellationToken token, bool complete)
     {
@@ -269,17 +289,30 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         Receipt current = group[0];
         try
         {
+            // Synchronizacja mogła dodać do zestawu plik, którego nie ma na liście ani w archiwum.
+            var known = group.Select(x => x.Item.Relative).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            string family = Family(group[0].Item);
+            if (source.Related(group[0].Item).FirstOrDefault(x => !known.Contains(x) && Family(x).Equals(family, StringComparison.OrdinalIgnoreCase)) is { } added)
+                throw new IOException($"W źródle pojawił się powiązany plik {Path.GetFileName(added)}. Odśwież listę.");
             // Apple może powiązać zdjęcie i film. Blokady obejmują cały zestaw.
             foreach (var copy in group)
             {
                 Wait(token);
                 current = copy;
                 Current = copy.Item.Name;
+                source.Verify(copy.Item);
                 Paths.CheckTree(copy.Path, false);
                 var archive = OpenCopy(copy.Path);
                 locks.Add(archive);
                 if (archive.Length != copy.Item.Size || !Hash(archive, token).SequenceEqual(copy.Hash))
                     throw new IOException("Plik w archiwum zmienił się. Przerwano usuwanie.");
+                // Zgodny rozmiar nie wystarcza, aby uznać plik z Windows za oryginał z iCloud.
+                if (copy.Item is { Guarded: true, KeepReason: null, Original: { } cloud } && OriginalArchive.Supported(cloud.Signature))
+                {
+                    archive.Position = 0;
+                    if (!OriginalArchive.Same(OriginalArchive.Signature(archive, token), cloud.Signature))
+                        throw new IOException("Treść pliku różni się od oryginału w iCloud. Plik pozostawiono.");
+                }
                 if (copy.Item.KeepReason != null && !copy.Item.Approved)
                     foreach (var part in copy.Item.Archive!)
                     {
@@ -287,7 +320,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                         Paths.CheckTree(part.Path, false);
                         var original = OpenCopy(part.Path);
                         locks.Add(original);
-                        if (OriginalArchive.Signature(original, token) != part.Signature)
+                        if (!OriginalArchive.Same(OriginalArchive.Signature(original, token), part.Signature))
                             throw new IOException("Oryginał w archiwum zmienił się. Przerwano usuwanie.");
                     }
                 if (group.Length > 1)

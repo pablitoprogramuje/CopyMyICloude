@@ -134,6 +134,10 @@ internal interface ISource : IDisposable
     // Po utracie urządzenia dalsze próby odczytu nie mają sensu.
     bool IsLost(Exception error) => false;
     void Remove(Entry item, byte[] digest, CancellationToken token, Action beforeDelete);
+    // Kontrola całego zestawu przed pierwszym usunięciem.
+    void Verify(Entry item) { }
+    // Pliki, które źródło ma teraz w zestawie tej pozycji.
+    IEnumerable<string> Related(Entry item) => [];
 }
 
 internal sealed class FolderSource(string directory, bool photos = false, string? database = null) : ISource
@@ -200,16 +204,55 @@ internal sealed class FolderSource(string directory, bool photos = false, string
     static bool IsOffline(FileAttributes attributes) => ((int)attributes & 0x00441000) != 0;
 
     // Odczyt z chmury potrafi nie wrócić wcale. Osobny wątek pozwala wtedy pominąć plik albo zatrzymać zadanie.
-    static void Touch(string path, CancellationToken token)
+    internal static T Limited<T>(Func<T> work, CancellationToken token, int limit = 90_000)
     {
-        var probe = Task.Factory.StartNew(() =>
+        // Porzucone odczyty zajmują wątki do czasu odpowiedzi systemu.
+        if (Volatile.Read(ref stuck) >= 16) throw new IOException("iCloud nie odpowiada na wcześniejsze żądania. Spróbuj ponownie później.");
+        var probe = Task.Factory.StartNew(work, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        bool finished = false;
+        try { finished = Task.WaitAny([probe], limit, token) == 0; }
+        finally
         {
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
-            file.ReadByte();
-        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        if (Task.WaitAny([probe], 90_000, token) < 0)
-            throw new IOException("iCloud nie odpowiedział w ciągu 90 s. Pominięto plik. Spróbuj ponownie później.");
-        probe.GetAwaiter().GetResult();
+            if (!finished)
+            {
+                Interlocked.Increment(ref stuck);
+                probe.ContinueWith(x =>
+                {
+                    Interlocked.Decrement(ref stuck);
+                    if (x.Status == TaskStatus.RanToCompletion) (x.Result as IDisposable)?.Dispose();
+                    else _ = x.Exception;
+                }, TaskScheduler.Default);
+            }
+        }
+        if (!finished) throw new IOException("iCloud nie odpowiedział w ciągu 90 s. Pominięto plik. Spróbuj ponownie później.");
+        return probe.GetAwaiter().GetResult();
+    }
+    static int stuck;
+
+    // Limit obejmuje też dalszą część filmu, bo iCloud może przerwać pobieranie w połowie.
+    internal sealed class LimitedStream(Stream input, CancellationToken token, int limit = 90_000) : Stream
+    {
+        byte[] block = new byte[1024 * 1024];
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            // Własny bufor, aby spóźniony odczyt nie nadpisał danych innego pliku.
+            var target = block;
+            int size = Math.Min(count, target.Length), read;
+            try { read = Limited(() => input.Read(target, 0, size), token, limit); }
+            catch { block = new byte[target.Length]; throw; }
+            Buffer.BlockCopy(target, 0, buffer, offset, read);
+            return read;
+        }
+        protected override void Dispose(bool disposing) { if (disposing) input.Dispose(); base.Dispose(disposing); }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => input.Length;
+        public override long Position { get => input.Position; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     // iCloud konwertuje filmy dopiero przy pobieraniu. Zmienia wtedy rozmiar i datę pliku z listy.
@@ -220,9 +263,14 @@ internal sealed class FolderSource(string directory, bool photos = false, string
             token.ThrowIfCancellationRequested();
             try
             {
-                Touch(path, token);
-                using var ready = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
-                item.Adopt(ready.Length, File.GetLastWriteTimeUtc(ready.SafeFileHandle));
+                var (length, time) = Limited(() =>
+                {
+                    using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
+                    file.ReadByte();
+                    return (file.Length, File.GetLastWriteTimeUtc(file.SafeFileHandle));
+                }, token);
+                if (length == 0 && item.Size > 0) throw new EmptySourceException("iCloud zwrócił pusty plik. Spróbuj ponownie później.");
+                item.Adopt(length, time);
                 return;
             }
             catch (IOException ex) when ((ex.HResult & 0xFFFF0000) == 0x80070000 && CloudBusy.Contains(ex.HResult & 0xFFFF))
@@ -239,23 +287,32 @@ internal sealed class FolderSource(string directory, bool photos = false, string
         var path = Paths.Under(Root, item.Relative);
         Paths.CheckTree(path, allowCloud: true);
         if (item.Offline) Download(item, path, token);
-        var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
+        FileStream Open() => new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
+        var input = item.Guarded ? Limited(Open, token) : Open();
         try
         {
             if (input.Length != item.Size || File.GetLastWriteTimeUtc(input.SafeFileHandle) != item.Modified)
                 throw new IOException("Plik zmienił się po odczytaniu listy. Odśwież źródło.");
-            return input;
+            return item.Guarded ? new LimitedStream(input, token) : input;
         }
         catch { input.Dispose(); throw; }
     }
+
+    public void Verify(Entry item)
+    {
+        // Zdjęcie mogło zostać zmienione na innym urządzeniu już po odczytaniu listy.
+        if (item.Guarded && (item.Protected || PhotoLibrary.Find(Paths.Under(Root, item.Relative), database) != item.Original))
+            throw new IOException("Dane oryginału w iCloud zmieniły się. Odśwież listę. Plik pozostawiono.");
+    }
+
+    public IEnumerable<string> Related(Entry item) =>
+        Directory.EnumerateFiles(Path.Combine(Root, item.Folder)).Select(x => Path.GetRelativePath(Root, x));
 
     public void Remove(Entry item, byte[] digest, CancellationToken token, Action beforeDelete)
     {
         var path = Paths.Under(Root, item.Relative);
         Paths.CheckTree(path, allowCloud: true);
-        // Zdjęcie mogło zostać zmienione na innym urządzeniu już po odczytaniu listy.
-        if (item.Guarded && (item.Protected || PhotoLibrary.Find(path, database) != item.Original))
-            throw new IOException("Dane oryginału w iCloud zmieniły się. Odśwież listę. Plik pozostawiono.");
+        Verify(item);
         Paths.DeleteMatching(path, item, digest, token, beforeDelete);
     }
 }

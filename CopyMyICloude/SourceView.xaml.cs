@@ -380,7 +380,7 @@ public partial class SourceView : UserControl
             // W Zdjęciach każdą pozycję porównujemy z bazą iCloud tuż przed usunięciem, więc sama zmiana folderu nie wystarcza do blokady.
             if (mode != Cleanup.Never && kind != SourceKind.Photos && stale && task.Removed == 0 && task.Removable() > 0)
                 Notice("Lista w iCloud zmieniła się podczas kopiowania. Kopie pozostają w archiwum. Odśwież listę przed usuwaniem.");
-            else if (mode != Cleanup.Never && task.Kept == 0 && await Approve(task, dest))
+            else if (mode != Cleanup.Never && task.Kept == 0 && (mode != Cleanup.Immediately || task.BlockingErrors == 0) && await Approve(task, dest))
             {
                 clock.Restart();
                 samples.Clear();

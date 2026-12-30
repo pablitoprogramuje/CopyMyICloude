@@ -8,11 +8,13 @@ namespace CopyMyICloude;
 internal sealed class ReviewItem(Receipt receipt, MediaDetails? original) : INotifyPropertyChanged
 {
     public Receipt Receipt => receipt;
-    public string Name => receipt.Item.Name;
+    // Ścieżka odróżnia pliki o tej samej nazwie z różnych folderów.
+    public string Name => receipt.Item.Relative;
     public string Group => receipt.Item.ReadyLabel;
     public string Loss => receipt.Item.Loss;
     public string Copy { get; private set; } = Format.Bytes(receipt.Item.Size);
     public string Original { get; } = Describe(receipt.Item.Original!.Size, original) +
+        (receipt.Item.Original.AlternativeSize > 0 ? $" + druga wersja {Format.Bytes(receipt.Item.Original.AlternativeSize)}" : "") +
         (receipt.Item.Original.MotionSize > 0 ? $" + film {Format.Bytes(receipt.Item.Original.MotionSize)}" : "");
     public bool Chosen { get; set { if (field == value) return; field = value; Notify(nameof(Chosen)); } }
     // Rozdzielczość i kodek kopii pochodzą z zapisanego pliku, nie z bazy iCloud.
@@ -31,6 +33,7 @@ public partial class ReviewWindow : Window
     readonly Transfer job;
     readonly CancellationTokenSource reading = new();
     internal ReviewItem[] Items { get; }
+    readonly string action = "Usuń z iCloud";
     bool batching;
 
     internal ReviewWindow(Transfer job, Dictionary<string, MediaDetails>? details)
@@ -43,8 +46,14 @@ public partial class ReviewWindow : Window
         List.ItemsSource = Items;
         int safe = job.Removable(), errors = job.Errors;
         int archived = job.Pending.Count(x => x.Item.Archive != null);
+        // Wskazany folder może zawierać jednocześnie zdjęcia z iCloud i zwykłe pliki.
+        var plain = job.Pending.Where(x => !x.Item.Guarded).ToArray();
+        int local = plain.Length;
+        string example = plain.FirstOrDefault()?.Item.Id ?? "";
+        if (local > 0) action = "Usuń ze źródła";
         Safe.Text = $"Pełne, sprawdzone kopie oryginałów: {safe:N0}" +
-            (archived > 0 ? $", w tym {archived:N0} z oryginałem znalezionym w archiwum po podpisie treści" : "") + $". Te pliki zostaną usunięte z iCloud po zatwierdzeniu." +
+            (archived > 0 ? $", w tym {archived:N0} z oryginałem znalezionym w archiwum po podpisie treści" : "") + $". Te pliki zostaną usunięte po zatwierdzeniu." +
+            (local > 0 ? $" UWAGA: {local:N0} z nich to zwykłe pliki spoza Zdjęć w iCloud, w tym {example}." : "") +
             (errors > 0 ? $" Plików z błędem kopiowania: {errors:N0}. Pozostaną w iCloud." : "");
         Info.Text = "Poniższe kopie różnią się od oryginałów, a w folderze docelowym nie ma pełnej wersji. Zaznacz tylko te, których oryginał chcesz usunąć na zawsze. Niezaznaczone pozostaną w iCloud.";
         foreach (var group in Items.GroupBy(x => x.Group).Prepend(null))
@@ -79,7 +88,7 @@ public partial class ReviewWindow : Window
         }
         int chosen = Items.Count(x => x.Chosen), total = job.Removable();
         Summary.Text = $"Zaznaczone oryginały bez pełnej kopii: {chosen:N0}. Usunięcie zwolni w iCloud ok. {Format.Bytes(job.RemovableCloudBytes())}.";
-        Accept.Content = $"Usuń z iCloud: {total:N0}";
+        Accept.Content = $"{action}: {total:N0}";
         Accept.IsEnabled = total > 0;
     }
 

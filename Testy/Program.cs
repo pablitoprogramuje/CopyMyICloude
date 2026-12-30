@@ -406,6 +406,68 @@ internal static class Program
                 $"usuwanie po ponownej kontroli oryginału ({change})");
             if (change == "") Check(File.ReadAllLines(job.Report).Count(x => x.Contains("oryginal.mp4") || x.Contains("live.mov")) == 2, "raport wskazuje oryginał w archiwum");
         }
+        {
+            // Podpis ze znakiem "/" musi zostać rozpoznany w obu odmianach Base64.
+            byte[] bytes;
+            string sign;
+            do { bytes = RandomNumberGenerator.GetBytes(900); sign = OriginalArchive.Signature(new MemoryStream(bytes), default); } while (!sign.Contains('/'));
+            string folder = Directory.CreateDirectory(Path.Combine(Root, "Podpis")).FullName;
+            File.WriteAllBytes(Path.Combine(folder, "x.mp4"), bytes);
+            foreach (string form in new[] { sign, sign.Replace('/', '_') })
+            {
+                var one = new Entry("a.mp4", "a.mp4", 5, null) { Guarded = true, Original = new(900, 0, false, false, false, form) };
+                Check(OriginalArchive.Match([one], folder, _ => { }, default) == 1, "podpis niezależny od odmiany Base64");
+            }
+            // Plik o rozmiarze oryginału, ale innej treści.
+            foreach (bool same in new[] { true, false })
+            {
+                var exact = new Entry("a.heic", "a.heic", 5, null) { Guarded = true,
+                    Original = new(5, 0, true, false, false, OriginalArchive.Signature(new MemoryStream(same ? new byte[5] : [1, 2, 3, 4, 5]), default)) };
+                using var cloud = new Simulated { ShortAt = "" };
+                var job = new Transfer(cloud, Path.Combine(Root, "Tresc" + same), [exact], Logs, 1, Cleanup.AtEnd, [exact]);
+                job.Copy(default);
+                job.Clean(default);
+                Check(cloud.Deleted.Count == (same ? 1 : 0) && job.Kept == (same ? 0 : 1), $"zgodny rozmiar nie zastępuje podpisu ({same})");
+            }
+            // Pobranie zmienia rozmiar na zgodny z oryginałem już po udzieleniu zgody.
+            var late = new Entry("a.mov", "a.mov", 7, null) { Guarded = true, Original = new(5, 0, true, false) };
+            using var changing = new Simulated { ShortAt = "", OnRead = x => x.Adopt(5, DateTime.UtcNow) };
+            var now = new Transfer(changing, Path.Combine(Root, "Pozno"), [late], Logs, 1, Cleanup.Immediately, [late]);
+            now.Copy(default);
+            Check(changing.Deleted.Count == 0 && now.Removable() == 1, "pobrany film nie znika bez pytania");
+            // Synchronizacja dodaje plik do zestawu po odczytaniu listy.
+            using var growing = new Simulated { ShortAt = "", Extra = "a.aae" };
+            var list1 = Scan(growing)[..1];
+            var grown = new Transfer(growing, Path.Combine(Root, "Nowy"), list1, Logs, 1, Cleanup.AtEnd, list1);
+            grown.Copy(default);
+            grown.Clean(default);
+            Check(growing.Deleted.Count == 0 && grown.Kept == 1, "nowy plik w zestawie blokuje usunięcie");
+            // Zmiana danych drugiego elementu wykryta przed usunięciem pierwszego.
+            using var stale = new Simulated { ShortAt = "", StaleAt = "b.mov" };
+            var pair = Scan(stale)[1..3];
+            var both = new Transfer(stale, Path.Combine(Root, "Para"), pair, Logs, 1, Cleanup.AtEnd, pair);
+            both.Copy(default);
+            both.Clean(default);
+            Check(stale.Deleted.Count == 0 && both.Kept == 1, "kontrola całej pary przed pierwszym usunięciem");
+            using var broken = new Simulated();
+            var set = Scan(broken);
+            var blocked = new Transfer(broken, Path.Combine(Root, "Blokada"), set, Logs, 1, Cleanup.Immediately, set);
+            blocked.Copy(default);
+            Throws<InvalidOperationException>(() => blocked.Clean(default), "błąd w trybie bieżącym blokuje też końcowe usuwanie");
+            using var gate = new ManualResetEventSlim();
+            Throws<IOException>(() => FolderSource.Limited(() => { gate.Wait(); return 0; }, default, 100), "limit czasu odczytu z iCloud");
+            gate.Set();
+            using var text = new FolderSource.LimitedStream(new MemoryStream([1, 2, 3]), default);
+            Check(Transfer.Hash(text, default).SequenceEqual(SHA256.HashData([1, 2, 3])), "odczyt z limitem nie zmienia danych");
+            using Simulated same1 = new() { ShortAt = "" }, same2 = new() { ShortAt = "" };
+            Entry[] left1 = Scan(same1), right1 = Scan(same2);
+            string common = Path.Combine(Root, "TeSame");
+            Transfer job1 = new(same1, common, left1, Logs, 1), job2 = new(same2, common, right1, Logs, 1);
+            Task.WaitAll(Task.Run(() => job1.Copy(default)), Task.Run(() => job2.Copy(default)));
+            Check(job1.Errors + job2.Errors == 0 && Directory.GetFiles(common).Length == 4, "te same nazwy w równoległych zadaniach");
+            foreach (int code in new[] { 0x80070141, 0x800701B1, 0x800703E3, 0x8007048F })
+                Check(System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)code)) is System.Runtime.InteropServices.COMException, $"błąd urządzenia odróżniony od błędu dysku 0x{code:X8}");
+        }
         byte[] record = [0x0A, 0x12, 0x0A, 0x10, .. "resOriginalWidth"u8, 0x12, 0x07, 0x08, 0x07, 0x20, 0x80, 0x1E, 0x68, 0x00];
         Check(PhotoLibrary.Dimension(record, "resOriginalWidth"u8) == 3840 && PhotoLibrary.Dimension(record, "resOriginalHeight"u8) == 0 &&
             PhotoLibrary.Dimension(record.AsSpan(0, 25), "resOriginalWidth"u8) == 0, "rozdzielczość oryginału z rekordu iCloud");
@@ -491,7 +553,17 @@ internal static class Program
         {
             foreach (string name in new[] { "a.heic", "b.heic", "b.mov", "c.heic" }) add(new(name, Prefix + name, 5, null));
         }
-        public Stream Read(Entry item, CancellationToken token = default) =>
+        public Action<Entry>? OnRead { get; init; }
+        public string? Extra { get; init; }
+        public string? StaleAt { get; init; }
+        public IEnumerable<string> Related(Entry item) => Extra == null ? [] : [Extra];
+        public void Verify(Entry item) { if (item.Name == StaleAt) throw new IOException("Zmiana danych"); }
+        public Stream Read(Entry item, CancellationToken token = default)
+        {
+            OnRead?.Invoke(item);
+            return Open(item);
+        }
+        Stream Open(Entry item) =>
             item.Name == LostAt ? throw new System.Runtime.InteropServices.COMException("Rozłączono", unchecked((int)0x802A0002)) :
             item.Name == FailAt ? throw new IOException("Błąd próby") :
             new MemoryStream(new byte[item.Name == EmptyAt ? 0 : item.Name == ShortAt ? 2 : 5]);

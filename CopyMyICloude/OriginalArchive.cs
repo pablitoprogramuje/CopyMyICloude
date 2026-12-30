@@ -22,15 +22,18 @@ internal static class OriginalArchive
             token.ThrowIfCancellationRequested();
             hash.AppendData(buffer, 0, read);
         }
-        return Convert.ToBase64String([1, .. hash.GetHashAndReset()]).Replace('/', '_');
+        return Convert.ToBase64String([1, .. hash.GetHashAndReset()]);
     }
+
+    // Zapis Base64 występuje w dwóch odmianach. Różnica znaków nie oznacza innej treści.
+    internal static bool Same(string one, string two) => one.Replace('_', '/').Replace('-', '+') == two.Replace('_', '/').Replace('-', '+');
 
     // Pierwszy bajt określa rodzaj podpisu. Nieznany rodzaj traktujemy jak brak oryginału.
     internal static bool Supported(string? signature)
     {
         if (signature is not { Length: 28 }) return false;
         var bytes = new byte[21];
-        return Convert.TryFromBase64String(signature.Replace('_', '/'), bytes, out int count) && count == 21 && bytes[0] == 1;
+        return Convert.TryFromBase64String(signature.Replace('_', '/').Replace('-', '+'), bytes, out int count) && count == 21 && bytes[0] == 1;
     }
 
     internal static int Match(IEnumerable<Entry> entries, string root, Action<string> progress, CancellationToken token)
@@ -74,7 +77,7 @@ internal static class OriginalArchive
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                     known[path] = signature;
                 }
-                if (signature == part.Signature) return new(path, part.Signature);
+                if (signature != null && Same(signature, part.Signature)) return new(path, part.Signature);
             }
             return null;
         }
