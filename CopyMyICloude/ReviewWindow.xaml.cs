@@ -36,7 +36,7 @@ public partial class ReviewWindow : Window
     readonly string action = "Usuń z iCloud";
     bool batching;
 
-    internal ReviewWindow(Transfer job, Dictionary<string, MediaDetails>? details)
+    internal ReviewWindow(Transfer job, Dictionary<string, MediaDetails>? details, string place = "")
     {
         InitializeComponent();
         this.job = job;
@@ -51,7 +51,7 @@ public partial class ReviewWindow : Window
         int local = plain.Length;
         string example = plain.FirstOrDefault()?.Item.Id ?? "";
         if (local > 0) action = "Usuń ze źródła";
-        Safe.Text = $"Pełne, sprawdzone kopie oryginałów: {safe:N0}" +
+        Safe.Text = (place.Length > 0 ? place + "\n" : "") + $"Pełne, sprawdzone kopie oryginałów: {safe:N0}" +
             (archived > 0 ? $", w tym {archived:N0} z oryginałem znalezionym w archiwum po podpisie treści" : "") + $". Te pliki zostaną usunięte po zatwierdzeniu." +
             (local > 0 ? $" UWAGA: {local:N0} z nich to zwykłe pliki spoza Zdjęć w iCloud, w tym {example}." : "") +
             (errors > 0 ? $" Plików z błędem kopiowania: {errors:N0}. Pozostaną w iCloud." : "");

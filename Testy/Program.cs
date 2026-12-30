@@ -429,6 +429,17 @@ internal static class Program
                 job.Clean(default);
                 Check(cloud.Deleted.Count == (same ? 1 : 0) && job.Kept == (same ? 0 : 1), $"zgodny rozmiar nie zastępuje podpisu ({same})");
             }
+            foreach (string bad in new[] { "nieznany podpis", OriginalArchive.Signature(new MemoryStream([1, 2, 3, 4, 5]), default) })
+            {
+                // Znaleziony film Live nie zwalnia z kontroli samego zdjęcia.
+                var live1 = new Entry("a.heic", "a.heic", 5, null) { Guarded = true, Original = new(5, 900, true, false, false, bad, sign) };
+                using var cloud = new Simulated { ShortAt = "" };
+                var job = new Transfer(cloud, Path.Combine(Root, "Live" + bad.Length), [live1], Logs, 1, Cleanup.AtEnd, [live1]);
+                job.Copy(default);
+                Check(OriginalArchive.Match([live1], folder, _ => { }, default) == 1, "film Live znaleziony w archiwum");
+                job.Clean(default);
+                Check(cloud.Deleted.Count == 0 && job.Kept == 1, "podpis zdjęcia sprawdzany także przy znalezionym filmie Live");
+            }
             // Pobranie zmienia rozmiar na zgodny z oryginałem już po udzieleniu zgody.
             var late = new Entry("a.mov", "a.mov", 7, null) { Guarded = true, Original = new(5, 0, true, false) };
             using var changing = new Simulated { ShortAt = "", OnRead = x => x.Adopt(5, DateTime.UtcNow) };
@@ -459,6 +470,20 @@ internal static class Program
             gate.Set();
             using var text = new FolderSource.LimitedStream(new MemoryStream([1, 2, 3]), default);
             Check(Transfer.Hash(text, default).SequenceEqual(SHA256.HashData([1, 2, 3])), "odczyt z limitem nie zmienia danych");
+            var big = RandomNumberGenerator.GetBytes(5_000_000);
+            using (var wide = new FolderSource.LimitedStream(new MemoryStream(big), default))
+                Check(Transfer.Hash(wide, default).SequenceEqual(SHA256.HashData(big)), "duży plik przez jeden wątek");
+            using var hold = new ManualResetEventSlim();
+            var slow = new Stalled(hold);
+            using (var late1 = new FolderSource.LimitedStream(slow, default, 100))
+                Throws<IOException>(() => _ = late1.Read(new byte[10], 0, 10), "limit czasu w trakcie odczytu");
+            Check(!slow.Closed, "zablokowany plik czeka na system");
+            hold.Set();
+            Check(SpinWait.SpinUntil(() => slow.Closed, 5000), "spóźniony odczyt sam zamyka plik");
+            string many = Directory.CreateDirectory(Path.Combine(Root, "Zestaw")).FullName;
+            foreach (string name in new[] { "IMG_1.HEIC", "IMG_E1.HEIC", "IMG_1.AAE", "IMG_10.HEIC", "INNE.HEIC" }) File.WriteAllText(Path.Combine(many, name), "x");
+            using var folderSource = new FolderSource(many, false, Path.Combine(Root, "brak.db"));
+            Check(folderSource.Related(Scan(folderSource).Single(x => x.Name == "IMG_E1.HEIC")).Order().SequenceEqual(["IMG_1.AAE", "IMG_1.HEIC", "IMG_E1.HEIC"]), "skład zestawu bez przeglądania folderu");
             using Simulated same1 = new() { ShortAt = "" }, same2 = new() { ShortAt = "" };
             Entry[] left1 = Scan(same1), right1 = Scan(same2);
             string common = Path.Combine(Root, "TeSame");
@@ -543,6 +568,13 @@ internal static class Program
     static Entry[] Catalog() => Enumerable.Range(1, 38000).Select(i =>
         new Entry(i.ToString(), $@"DCIM\{100 + i / 1000}APPLE\IMG_{i:0000}." + (i % 3 == 0 ? "MOV" : "HEIC"),
             5_263_158, null)).ToArray();
+
+    sealed class Stalled(ManualResetEventSlim gate) : MemoryStream(new byte[10])
+    {
+        public volatile bool Closed;
+        public override int Read(byte[] buffer, int offset, int count) { gate.Wait(); return base.Read(buffer, offset, count); }
+        protected override void Dispose(bool disposing) { Closed = true; base.Dispose(disposing); }
+    }
 
     sealed class Simulated : ISource
     {

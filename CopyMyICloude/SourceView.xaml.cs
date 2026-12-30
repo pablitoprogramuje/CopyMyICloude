@@ -441,10 +441,12 @@ public partial class SourceView : UserControl
         if (task.Pending.Any(x => x.Item.Protected && x.Item.CanApprove))
         {
             var details = await Task.Run(() => PhotoLibrary.Details());
+            token.ThrowIfCancellationRequested();
             clock.Stop();
             Status.Text = "Czekam na decyzję, co usunąć z iCloud";
-            return new ReviewWindow(task, details) { Owner = shell }.ShowDialog() == true;
+            return new ReviewWindow(task, details, $"Źródło: {source?.Root}\nArchiwum: {dest}") { Owner = shell }.ShowDialog() == true;
         }
+        token.ThrowIfCancellationRequested();
         int ready = task.Removable();
         return ready > 0 && Confirm(false, ready, 0, dest, task.Errors);
     }

@@ -230,20 +230,73 @@ internal sealed class FolderSource(string directory, bool photos = false, string
     static int stuck;
 
     // Limit obejmuje też dalszą część filmu, bo iCloud może przerwać pobieranie w połowie.
+    // Jeden wątek obsługuje cały strumień. Po przekroczeniu czasu sam zamyka plik, gdy system wreszcie odpowie.
     internal sealed class LimitedStream(Stream input, CancellationToken token, int limit = 90_000) : Stream
     {
-        byte[] block = new byte[1024 * 1024];
+        readonly SemaphoreSlim request = new(0), answer = new(0);
+        readonly byte[] block = new byte[1024 * 1024];
+        readonly object sync = new();
+        Thread? worker;
+        Exception? failure;
+        int size, read;
+        bool closed, pending;
+
+        void Work()
+        {
+            while (true)
+            {
+                request.Wait();
+                if (closed) break;
+                failure = null;
+                try { read = input.Read(block, 0, size); } catch (Exception ex) { failure = ex; }
+                lock (sync)
+                {
+                    pending = false;
+                    if (closed) { Interlocked.Decrement(ref stuck); break; }
+                    answer.Release();
+                }
+            }
+            input.Dispose();
+        }
+
         public override int Read(byte[] buffer, int offset, int count)
         {
-            // Własny bufor, aby spóźniony odczyt nie nadpisał danych innego pliku.
-            var target = block;
-            int size = Math.Min(count, target.Length), read;
-            try { read = Limited(() => input.Read(target, 0, size), token, limit); }
-            catch { block = new byte[target.Length]; throw; }
-            Buffer.BlockCopy(target, 0, buffer, offset, read);
+            ObjectDisposedException.ThrowIf(closed, this);
+            if (worker == null)
+            {
+                if (Volatile.Read(ref stuck) >= 16) throw new IOException("iCloud nie odpowiada na wcześniejsze żądania. Spróbuj ponownie później.");
+                worker = new Thread(Work) { IsBackground = true, Name = "Odczyt iCloud" };
+                worker.Start();
+            }
+            size = Math.Min(count, block.Length);
+            lock (sync) pending = true;
+            request.Release();
+            bool ready = false;
+            try { ready = answer.Wait(limit, token); }
+            finally { if (!ready) Close(); }
+            if (!ready) throw new IOException("iCloud nie odpowiedział w ciągu 90 s. Pominięto plik. Spróbuj ponownie później.");
+            if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+            Buffer.BlockCopy(block, 0, buffer, offset, read);
             return read;
         }
-        protected override void Dispose(bool disposing) { if (disposing) input.Dispose(); base.Dispose(disposing); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                lock (sync)
+                {
+                    if (!closed)
+                    {
+                        closed = true;
+                        if (worker == null) input.Dispose();
+                        else if (pending) Interlocked.Increment(ref stuck);
+                        else request.Release();
+                    }
+                }
+            // Wolny strumień zamykamy od razu, aby nie blokował pliku przed usunięciem.
+            if (disposing && worker != null && !pending) worker.Join(5000);
+            base.Dispose(disposing);
+        }
         public override bool CanRead => true;
         public override bool CanSeek => false;
         public override bool CanWrite => false;
@@ -305,15 +358,26 @@ internal sealed class FolderSource(string directory, bool photos = false, string
             throw new IOException("Dane oryginału w iCloud zmieniły się. Odśwież listę. Plik pozostawiono.");
     }
 
-    public IEnumerable<string> Related(Entry item) =>
-        Directory.EnumerateFiles(Path.Combine(Root, item.Folder)).Select(x => Path.GetRelativePath(Root, x));
+    public IEnumerable<string> Related(Entry item)
+    {
+        // Tylko nazwy z zestawu, bo folder może mieć dziesiątki tysięcy plików.
+        string stem = Path.GetFileNameWithoutExtension(item.Name), folder = Path.Combine(Root, item.Folder);
+        if (stem.StartsWith("IMG_E", StringComparison.OrdinalIgnoreCase)) stem = "IMG_" + stem[5..];
+        var names = stem.StartsWith("IMG_", StringComparison.OrdinalIgnoreCase) ? new[] { stem, "IMG_E" + stem[4..] } : [stem];
+        return names.SelectMany(x => Directory.EnumerateFiles(folder, x + ".*")).Select(x => Path.GetRelativePath(Root, x));
+    }
 
     public void Remove(Entry item, byte[] digest, CancellationToken token, Action beforeDelete)
     {
         var path = Paths.Under(Root, item.Relative);
         Paths.CheckTree(path, allowCloud: true);
         Verify(item);
-        Paths.DeleteMatching(path, item, digest, token, beforeDelete);
+        Paths.DeleteMatching(path, item, digest, token, () =>
+        {
+            beforeDelete();
+            // Odczyt dużego filmu lub pauza mogły trwać długo.
+            Verify(item);
+        });
     }
 }
 

@@ -113,8 +113,15 @@ internal static class Paths
     {
         using var handle = Open(path, 0x80010000, 1, 0x08000000);
         using var file = new FileStream(handle, FileAccess.Read, 1);
-        if (file.Length != item.Size || File.GetLastWriteTimeUtc(handle) != item.Modified ||
-            !Transfer.Hash(file, token).SequenceEqual(digest))
+        // iCloud mógł zwolnić lokalną zawartość po skopiowaniu, więc ten odczyt też wymaga limitu czasu.
+        byte[] Sum()
+        {
+            if (!item.Guarded) return Transfer.Hash(file, token);
+            // Osobny uchwyt, bo strumień z limitem zamyka swój plik. Uchwyt usuwania nadal blokuje zapis.
+            using var limited = new FolderSource.LimitedStream(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1), token);
+            return Transfer.Hash(limited, token);
+        }
+        if (file.Length != item.Size || File.GetLastWriteTimeUtc(handle) != item.Modified || !Sum().SequenceEqual(digest))
             throw new IOException("Źródło zmieniło się po zapisie kopii.");
         beforeDelete();
         token.ThrowIfCancellationRequested();

@@ -270,7 +270,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     Dictionary<string, int>? sizes;
     IEnumerable<Receipt> Allowed() => Groups().Where(x => x.Complete && x.Group.All(y => !y.Item.Protected)).SelectMany(x => x.Group);
     public int Removable() => Allowed().Count();
-    public long RemovableCloudBytes() => Allowed().Sum(x => x.Item.Original is { } cloud ? cloud.Size + cloud.MotionSize + cloud.AlternativeSize : Math.Max(x.Item.Size, 0));
+    public long RemovableCloudBytes() => Allowed().Sum(x => x.Item.Original is { } cloud ? cloud.Size + cloud.MotionSize + cloud.AlternativeSize : x.Item.Guarded ? Math.Max(x.Item.Size, 0) : 0);
 
     bool RemoveGroup(Receipt[] group, TextWriter report, CancellationToken token, bool complete)
     {
@@ -307,8 +307,10 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 if (archive.Length != copy.Item.Size || !Hash(archive, token).SequenceEqual(copy.Hash))
                     throw new IOException("Plik w archiwum zmienił się. Przerwano usuwanie.");
                 // Zgodny rozmiar nie wystarcza, aby uznać plik z Windows za oryginał z iCloud.
-                if (copy.Item is { Guarded: true, KeepReason: null, Original: { } cloud } && OriginalArchive.Supported(cloud.Signature))
+                if (copy.Item is { Guarded: true, Original: { Exact: true, Signature.Length: > 0 } cloud } && cloud.Size == copy.Item.Size)
                 {
+                    if (!OriginalArchive.Supported(cloud.Signature))
+                        throw new IOException("iCloud używa nieznanego podpisu treści. Plik pozostawiono.");
                     archive.Position = 0;
                     if (!OriginalArchive.Same(OriginalArchive.Signature(archive, token), cloud.Signature))
                         throw new IOException("Treść pliku różni się od oryginału w iCloud. Plik pozostawiono.");
