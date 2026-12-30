@@ -69,9 +69,21 @@ internal static class Paths
         return dest;
     }
 
+    internal static IEnumerable<string> Components(string path)
+    {
+        // Windows nie gwarantuje odczytu atrybutów samego udziału UNC.
+        // Jego dostępność sprawdzają operacje otwarcia katalogu i zapisu.
+        string? share = path.StartsWith(@"\\", StringComparison.Ordinal) ? Path.GetPathRoot(path) : null;
+        for (string? p = path; p != null; p = Path.GetDirectoryName(p))
+        {
+            if (share != null && p.TrimEnd('\\').Equals(share, StringComparison.OrdinalIgnoreCase)) yield break;
+            yield return p;
+        }
+    }
+
     public static void CheckTree(string path, bool allowCloud)
     {
-        for (string? p = path; p != null; p = Path.GetDirectoryName(p))
+        foreach (var p in Components(path))
             if (File.GetAttributes(p).HasFlag(FileAttributes.ReparsePoint) && !(allowCloud && IsPlaceholder(p)))
                 throw new IOException($"Ścieżka zawiera łącze lub folder synchronizowany: {p}");
     }

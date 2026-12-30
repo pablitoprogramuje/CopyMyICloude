@@ -79,6 +79,12 @@ internal static class Program
         foreach (string invalid in new[] { @"..\plik", @"x\..\y", @"C:\dane", "plik:abc", "nul.txt", "folder. ", @"\\a\b" })
             Throws<IOException>(() => Paths.Under(output, invalid), "blokada nazwy " + invalid);
         Check(Paths.Normal(@"\\NAS\zdjecia\2026") == @"\\NAS\zdjecia\2026", "ścieżka UNC");
+        Check(Paths.Components(@"\\NAS\zdjecia\2026\grudzień").SequenceEqual(
+            [@"\\NAS\zdjecia\2026\grudzień", @"\\NAS\zdjecia\2026"]), "kontrola wszystkich podfolderów udziału UNC");
+        Check(!Paths.Components(@"\\NAS\zdjecia\").Any() && !Paths.Components(@"\\NAS\zdjecia").Any(),
+            "pominięcie odczytu atrybutów samego udziału UNC");
+        Check(Paths.Components(@"D:\archiwum\2026").SequenceEqual([@"D:\archiwum\2026", @"D:\archiwum", @"D:\"]),
+            "kontrola pełnej ścieżki lokalnej");
         var first = Run(batch);
         first.Copy(default);
         Check(first.Errors == 0 && first.Completed == 4 && first.Total == first.Written && first.Processed == first.Total,
