@@ -111,14 +111,17 @@ internal static class Paths
     // Blokada zapisu i usunięcie przez ten sam uchwyt wykluczają podmianę po porównaniu.
     internal static void DeleteMatching(string path, Entry item, byte[] digest, CancellationToken token, Action beforeDelete)
     {
-        using var handle = Open(path, 0x80010000, 1, 0x08000000);
+        // Samo otwarcie też potrafi czekać na iCloud. Spóźniony uchwyt zostanie zamknięty bez usuwania.
+        T Ready<T>(Func<T> open) => item.Guarded ? FolderSource.Limited(open, token) : open();
+        using var handle = Ready(() => Open(path, 0x80010000, 1, 0x08000000));
         using var file = new FileStream(handle, FileAccess.Read, 1);
         // iCloud mógł zwolnić lokalną zawartość po skopiowaniu, więc ten odczyt też wymaga limitu czasu.
         byte[] Sum()
         {
             if (!item.Guarded) return Transfer.Hash(file, token);
             // Osobny uchwyt, bo strumień z limitem zamyka swój plik. Uchwyt usuwania nadal blokuje zapis.
-            using var limited = new FolderSource.LimitedStream(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1), token);
+            using var limited = new FolderSource.LimitedStream(
+                Ready(() => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1)), token);
             return Transfer.Hash(limited, token);
         }
         if (file.Length != item.Size || File.GetLastWriteTimeUtc(handle) != item.Modified || !Sum().SequenceEqual(digest))

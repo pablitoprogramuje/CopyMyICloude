@@ -18,7 +18,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     readonly object logLock = new();
     readonly ConcurrentDictionary<Entry, long> partial = new();
     readonly ManualResetEventSlim gate = new(true);
-    int completed, errors, skipped, removed, kept, guarded, empty, blocking;
+    int completed, errors, skipped, removed, kept, guarded, partialSets, empty, blocking;
     long total = items.Sum(i => Math.Max(i.Size, 0));
     long processed, written, removedBytes;
     long nextSpaceCheck;
@@ -34,6 +34,8 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     public int Kept => Volatile.Read(ref kept);
     // Pozycje celowo zachowane, bo Windows nie udostępnia ich oryginału.
     public int Guarded => Volatile.Read(ref guarded);
+    // Poprawne kopie, których oryginał zostaje, bo innego pliku z zestawu nie skopiowano.
+    public int Partial => Volatile.Read(ref partialSets);
     public int EmptyReads => Volatile.Read(ref empty);
     public long Processed => Interlocked.Read(ref processed) + partial.Values.Sum();
     public long Written => Interlocked.Read(ref written);
@@ -277,11 +279,12 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         // Jedna niepewna pozycja chroni cały zestaw. Nie jest to błąd, więc pozostałe zestawy można usunąć.
         if (!complete || group.Any(x => x.Item.Protected))
         {
+            bool cloudOnly = group.Any(x => x.Item.Protected);
             foreach (var copy in group)
             {
                 copy.Item.State = Result.Kept;
-                Interlocked.Increment(ref guarded);
-                Log(report, copy.Item, copy, null, copy.Item.KeepReason ?? "Zachowano razem z powiązanym plikiem.");
+                if (cloudOnly) Interlocked.Increment(ref guarded); else Interlocked.Increment(ref partialSets);
+                Log(report, copy.Item, copy, null, copy.Item.KeepReason ?? (cloudOnly ? "Zachowano razem z powiązanym plikiem." : "Nie skopiowano innego pliku z tego zestawu."));
             }
             return true;
         }
@@ -289,11 +292,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         Receipt current = group[0];
         try
         {
-            // Synchronizacja mogła dodać do zestawu plik, którego nie ma na liście ani w archiwum.
-            var known = group.Select(x => x.Item.Relative).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            string family = Family(group[0].Item);
-            if (source.Related(group[0].Item).FirstOrDefault(x => !known.Contains(x) && Family(x).Equals(family, StringComparison.OrdinalIgnoreCase)) is { } added)
-                throw new IOException($"W źródle pojawił się powiązany plik {Path.GetFileName(added)}. Odśwież listę.");
+            CheckAdded();
             // Apple może powiązać zdjęcie i film. Blokady obejmują cały zestaw.
             foreach (var copy in group)
             {
@@ -307,12 +306,13 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 if (archive.Length != copy.Item.Size || !Hash(archive, token).SequenceEqual(copy.Hash))
                     throw new IOException("Plik w archiwum zmienił się. Przerwano usuwanie.");
                 // Zgodny rozmiar nie wystarcza, aby uznać plik z Windows za oryginał z iCloud.
-                if (copy.Item is { Guarded: true, Original: { Exact: true, Signature.Length: > 0 } cloud } && cloud.Size == copy.Item.Size)
+                if (copy.Item is { Guarded: true, Original: { Exact: true } cloud } && cloud.Size == copy.Item.Size)
                 {
-                    if (!OriginalArchive.Supported(cloud.Signature))
-                        throw new IOException("iCloud używa nieznanego podpisu treści. Plik pozostawiono.");
+                    bool known = OriginalArchive.Supported(cloud.Signature);
+                    if (!known && !copy.Item.Approved && copy.Item.Archive == null)
+                        throw new IOException("iCloud nie podaje obsługiwanego podpisu treści. Plik pozostawiono.");
                     archive.Position = 0;
-                    if (!OriginalArchive.Same(OriginalArchive.Signature(archive, token), cloud.Signature))
+                    if (known && !OriginalArchive.Same(OriginalArchive.Signature(archive, token), cloud.Signature))
                         throw new IOException("Treść pliku różni się od oryginału w iCloud. Plik pozostawiono.");
                 }
                 if (copy.Item.KeepReason != null && !copy.Item.Approved)
@@ -337,7 +337,13 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 Wait(token);
                 current = copy;
                 Current = copy.Item.Name;
-                source.Remove(copy.Item, copy.Hash, token, () => Wait(token));
+                source.Remove(copy.Item, copy.Hash, token, () =>
+                {
+                    Wait(token);
+                    // Odczyt i pauza mogły trwać długo, a synchronizacja działa cały czas.
+                    CheckAdded();
+                    foreach (var other in group) if (other.Item.State != Result.Removed) source.Verify(other.Item);
+                });
                 copy.Item.State = Result.Removed;
                 Interlocked.Add(ref removedBytes, copy.Item.Size);
                 Interlocked.Increment(ref removed);
@@ -363,6 +369,15 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             return false;
         }
         finally { foreach (var file in locks) file.Dispose(); }
+
+        // Synchronizacja mogła dodać do zestawu plik, którego nie ma na liście ani w archiwum.
+        void CheckAdded()
+        {
+            var known = group.Select(x => x.Item.Relative).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            string family = Family(group[0].Item);
+            if (source.Related(group[0].Item).FirstOrDefault(x => !known.Contains(x) && Family(x).Equals(family, StringComparison.OrdinalIgnoreCase)) is { } added)
+                throw new IOException($"W źródle pojawił się powiązany plik {Path.GetFileName(added)}. Odśwież listę.");
+        }
     }
 
     void Log(TextWriter report, Entry item, Receipt? receipt, string? error = null, string? note = null)
@@ -376,7 +391,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         }
     }
 
-    void Wait(CancellationToken token) { token.ThrowIfCancellationRequested(); gate.Wait(token); }
+    internal void Wait(CancellationToken token) { token.ThrowIfCancellationRequested(); gate.Wait(token); }
 
     byte[] Digest(Stream input, long expected, CancellationToken token, Action<long> update, FileStream? output = null)
         => Compute(input, token, expected, (buffer, count, sum) =>

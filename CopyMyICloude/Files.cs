@@ -44,6 +44,7 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
         { } o when o.Size != Size => $"iCloud konwertuje ten film w Windows. Oryginał w iCloud ma {Format.Bytes(o.Size)}.",
         { MotionSize: > 0 } o => $"Windows nie udostępnia filmu Live Photo ({Format.Bytes(o.MotionSize)}).",
         { HasAlternative: true } => "iCloud ma drugą wersję tego zdjęcia (np. RAW), której Windows nie udostępnia.",
+        { } o when !OriginalArchive.Supported(o.Signature) => "iCloud nie podaje podpisu treści, który pozwala potwierdzić oryginał.",
         _ => null
     };
     // Zgoda użytkownika dotyczy tylko bieżącego zadania.
@@ -58,7 +59,8 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
         {
             if (Original is not { } cloud) return [];
             var parts = new List<MissingPart>();
-            if (!cloud.Exact || cloud.Size != Size) parts.Add(new(cloud.Size, cloud.Signature));
+            // Bez podpisu nie wiadomo, czy plik z Windows jest oryginałem, nawet przy zgodnym rozmiarze.
+            if (!cloud.Exact || cloud.Size != Size || !OriginalArchive.Supported(cloud.Signature)) parts.Add(new(cloud.Size, cloud.Signature));
             if (cloud.MotionSize > 0) parts.Add(new(cloud.MotionSize, cloud.MotionSignature));
             if (cloud.HasAlternative) parts.Add(new(cloud.AlternativeSize, cloud.AlternativeSignature));
             return parts.ToArray();
@@ -67,7 +69,8 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
     internal bool CanApprove => Original is { Ambiguous: false };
     internal string Loss => Original is not { } cloud ? "Nieznane" : string.Join(", ", new[]
     {
-        !cloud.Exact ? "Oryginał sprzed edycji" : cloud.Size != Size ? "Oryginalny zapis filmu" : "",
+        !cloud.Exact ? "Oryginał sprzed edycji" : cloud.Size != Size ? "Oryginalny zapis filmu" :
+            !OriginalArchive.Supported(cloud.Signature) ? "Niepotwierdzona treść" : "",
         cloud.MotionSize > 0 ? "Film Live Photo" : "",
         cloud.HasAlternative ? "Druga wersja (np. RAW)" : ""
     }.Where(x => x.Length > 0));
@@ -77,7 +80,8 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
         { Exact: false } => "Inna wersja",
         { } o when o.Size != Size => "Konwersja",
         { MotionSize: > 0 } => "Bez filmu Live",
-        _ => "Bez RAW"
+        { HasAlternative: true } => "Bez RAW",
+        _ => "Niepewny"
     };
     public string? Hint => KeepReason is not { } reason ? Detail :
         (Detail == null || Detail == reason ? "" : Detail + "\n") + reason + (State == Result.Removed ? " Oryginał usunięto na życzenie." : " Bez osobnej zgody plik pozostanie w iCloud.");
@@ -228,6 +232,7 @@ internal sealed class FolderSource(string directory, bool photos = false, string
         return probe.GetAwaiter().GetResult();
     }
     static int stuck;
+    internal static int Stuck => Volatile.Read(ref stuck);
 
     // Limit obejmuje też dalszą część filmu, bo iCloud może przerwać pobieranie w połowie.
     // Jeden wątek obsługuje cały strumień. Po przekroczeniu czasu sam zamyka plik, gdy system wreszcie odpowie.
@@ -246,7 +251,12 @@ internal sealed class FolderSource(string directory, bool photos = false, string
             while (true)
             {
                 request.Wait();
-                if (closed) break;
+                if (closed)
+                {
+                    // Anulowanie mogło wyprzedzić rozpoczęcie odczytu.
+                    lock (sync) if (pending) { pending = false; Interlocked.Decrement(ref stuck); }
+                    break;
+                }
                 failure = null;
                 try { read = input.Read(block, 0, size); } catch (Exception ex) { failure = ex; }
                 lock (sync)

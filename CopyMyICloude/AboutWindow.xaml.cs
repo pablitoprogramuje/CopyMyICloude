@@ -16,6 +16,7 @@ public partial class AboutWindow : Window
 
     internal static readonly Release[] Releases =
     [
+        new("1.5.4", "Bez podpisu treści oryginał pozostaje chroniony. Skład zestawu sprawdzany tuż przed usunięciem."),
         new("1.5.3", "Podpis treści sprawdzany dla każdego oryginału. Źródło i archiwum w oknie decyzji."),
         new("1.5.2", "Poprawne rozpoznawanie wszystkich oryginałów w archiwum. Dokładniejsza kontrola przed usunięciem."),
         new("1.5.1", "Kopiowanie zatrzymuje się także po komunikacie „Urządzenie jest nieosiągalne”."),

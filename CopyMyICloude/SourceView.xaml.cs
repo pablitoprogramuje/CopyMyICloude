@@ -389,7 +389,8 @@ public partial class SourceView : UserControl
             Tick();
             int success = task.Completed - task.Errors;
             Status.Text = $"Nowe: {success - task.Skipped:N0}   •   Identyczne: {task.Skipped:N0}   •   Błędy: {task.Errors:N0}   •   Usunięte: {task.Removed:N0}" +
-                (task.Guarded > 0 ? $"   •   Zachowane w iCloud: {task.Guarded:N0}" : "");
+                (task.Guarded > 0 ? $"   •   Zachowane w iCloud: {task.Guarded:N0}" : "") +
+                (task.Partial > 0 ? $"   •   Zachowane z niepełnych zestawów: {task.Partial:N0}" : "");
             int other = items.Count(x => x.OriginalSize.Length > 0 && x.State is Result.Copied or Result.Existing);
             if (other > 0) Status.Text += $"   •   Kopie w innej wersji: {other:N0}";
             if (task.Errors + task.Kept > 0)
@@ -433,7 +434,7 @@ public partial class SourceView : UserControl
             {
                 phase = "Szukam oryginałów w archiwum";
                 await Task.Run(() => OriginalArchive.Match(task.Pending.Select(x => x.Item), Paths.Normal(dest),
-                    name => phase = $"Sprawdzam oryginał w archiwum  •  {name}", token), token);
+                    name => phase = $"Sprawdzam oryginał w archiwum  •  {name}", token, () => task.Wait(token)), token);
             }
             catch (IOException ex) { Notice("Nie udało się przeszukać archiwum. Oryginały pozostaną chronione.\n\n" + ex.Message); }
             finally { phase = null; }
@@ -448,7 +449,8 @@ public partial class SourceView : UserControl
         }
         token.ThrowIfCancellationRequested();
         int ready = task.Removable();
-        return ready > 0 && Confirm(false, ready, 0, dest, task.Errors);
+        // Błąd jednego pliku zatrzymuje w źródle cały zestaw, więc liczymy pliki, a nie błędy.
+        return ready > 0 && Confirm(false, ready, 0, dest, task.Count - task.Removed - ready);
     }
 
     void Begin()
@@ -510,7 +512,7 @@ public partial class SourceView : UserControl
             if (kind == SourceKind.Usb) DrawPhone(job.DeviceSpace ?? lastPhone, deletedSinceScan + job.RemovedBytes);
             else DrawFolder(job.RemovedBytes);
         }
-        int done = job.Cleaning ? job.Removed + job.Guarded + job.Errors : job.Completed;
+        int done = job.Cleaning ? job.Removed + job.Guarded + job.Partial + job.Errors : job.Completed;
         long processed = job.Processed;
         double fraction = job.Cleaning || job.UnknownSizes || job.Total == 0 ? done / (double)job.Count : (double)processed / job.Total;
         double progress = Math.Clamp(fraction * 100, 0, done == job.Count ? 100 : 99.9);

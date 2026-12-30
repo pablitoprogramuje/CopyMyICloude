@@ -270,7 +270,7 @@ internal static class Program
         faulty.Copy(default);
         Check(faulty.Errors == 1 && fake.Deleted.Count == 0 && faulty.Removable() == 2, "niepełny odczyt USB");
         faulty.Clean(default);
-        Check(fake.Deleted.SequenceEqual(["a.heic", "c.heic"]) && faulty.Guarded == 1, "po zgodzie usunięte tylko pełne zestawy, błąd chroni swoją parę");
+        Check(fake.Deleted.SequenceEqual(["a.heic", "c.heic"]) && faulty.Partial == 1 && faulty.Guarded == 0, "po zgodzie usunięte tylko pełne zestawy, błąd chroni swoją parę");
         fake.Deleted.Clear();
         var live = new Transfer(fake, Path.Combine(Root, "Natychmiast"), entries, Logs, 2, Cleanup.Immediately, entries);
         live.Copy(default);
@@ -310,7 +310,7 @@ internal static class Program
         {
             string file = Path.Combine(input, r.Name);
             File.WriteAllBytes(file, RandomNumberGenerator.GetBytes(r.Local));
-            sql.Append($"INSERT INTO server_items VALUES('{r.Name}',{r.Original},{r.Motion},{r.Edits},{r.Alternative},'','','');INSERT INTO fingerprint_paths VALUES('{r.Name}','{r.Key}','{file}');");
+            sql.Append($"INSERT INTO server_items VALUES('{r.Name}',{r.Original},{r.Motion},{r.Edits},{r.Alternative},'{Sum(file)}','','');INSERT INTO fingerprint_paths VALUES('{r.Name}','{r.Key}','{file}');");
         }
         File.WriteAllText(Path.Combine(input, "nieznany.jpg"), "x");
         Sql(db, sql.ToString());
@@ -345,7 +345,7 @@ internal static class Program
         foreach (var mode in new[] { Cleanup.AtEnd, Cleanup.Immediately })
         foreach (bool safeFails in new[] { false, true })
         {
-            CloudOriginal exact = new(5, 0, true, false), other = new(9, 0, true, false);
+            CloudOriginal exact = new(5, 0, true, false, false, Zeros), other = new(9, 0, true, false);
             Entry Make(string name, CloudOriginal original) => new(name, name, 5, null) { Guarded = true, Original = original };
             Entry[] files = [Make("a.mov", other), Make("b.heic", exact), Make("b.mov", other), Make("c.heic", exact), Make("d.heic", exact)];
             using var cloud = new Simulated { EmptyAt = "a.mov", FailAt = safeFails ? "c.heic" : null };
@@ -360,7 +360,7 @@ internal static class Program
         {
             CloudOriginal other = new(9, 0, false, false);
             Entry Make(string name, CloudOriginal? original) => new(name, name, 5, null) { Guarded = true, Original = original };
-            Entry[] files = [Make("a.mp4", other), Make("b.heic", new(5, 0, true, false)), Make("b.mov", other), Make("c.mp4", other), Make("d.jpg", null)];
+            Entry[] files = [Make("a.mp4", other), Make("b.heic", new(5, 0, true, false, false, Zeros)), Make("b.mov", other), Make("c.mp4", other), Make("d.jpg", null)];
             using var cloud = new Simulated { ShortAt = "" };
             var job = new Transfer(cloud, Path.Combine(Root, "Zgoda" + mode), files, Logs, 1, mode, files);
             job.Copy(default);
@@ -387,7 +387,7 @@ internal static class Program
             Entry[] files =
             [
                 Make("a.mp4", new(900, 0, false, false, false, Sign(whole))),
-                Make("b.heic", new(5, 70, true, false, false, "", Sign(motion))),
+                Make("b.heic", new(5, 70, true, false, false, Zeros, Sign(motion))),
                 Make("c.mp4", new(900, 0, false, false, false, Sign(RandomNumberGenerator.GetBytes(900)))),
                 Make("d.mp4", new(900, 0, false, false, false, "nieznany podpis"))
             ];
@@ -436,12 +436,23 @@ internal static class Program
                 using var cloud = new Simulated { ShortAt = "" };
                 var job = new Transfer(cloud, Path.Combine(Root, "Live" + bad.Length), [live1], Logs, 1, Cleanup.AtEnd, [live1]);
                 job.Copy(default);
-                Check(OriginalArchive.Match([live1], folder, _ => { }, default) == 1, "film Live znaleziony w archiwum");
+                Check(OriginalArchive.Match([live1], folder, _ => { }, default) == (OriginalArchive.Supported(bad) ? 1 : 0), "film Live nie wystarcza bez podpisu zdjęcia");
                 job.Clean(default);
-                Check(cloud.Deleted.Count == 0 && job.Kept == 1, "podpis zdjęcia sprawdzany także przy znalezionym filmie Live");
+                Check(cloud.Deleted.Count == 0 && job.Kept + job.Guarded == 1, "podpis zdjęcia sprawdzany także przy znalezionym filmie Live");
+            }
+            foreach (string none in new[] { "", "nieznany podpis" })
+            {
+                var blank = new Entry("a.heic", "a.heic", 5, null) { Guarded = true, Original = new(5, 0, true, false, false, none) };
+                using var cloud = new Simulated { ShortAt = "" };
+                var job = new Transfer(cloud, Path.Combine(Root, "Brak" + none.Length), [blank], Logs, 1, Cleanup.AtEnd, [blank]);
+                job.Copy(default);
+                Check(blank.Protected && blank.ReadyLabel == "Niepewny" && job.Removable() == 0, "brak podpisu chroni oryginał");
+                blank.Approved = true;
+                job.Clean(default);
+                Check(cloud.Deleted.Count == 1, "osobna zgoda przy braku podpisu");
             }
             // Pobranie zmienia rozmiar na zgodny z oryginałem już po udzieleniu zgody.
-            var late = new Entry("a.mov", "a.mov", 7, null) { Guarded = true, Original = new(5, 0, true, false) };
+            var late = new Entry("a.mov", "a.mov", 7, null) { Guarded = true, Original = new(5, 0, true, false, false, Zeros) };
             using var changing = new Simulated { ShortAt = "", OnRead = x => x.Adopt(5, DateTime.UtcNow) };
             var now = new Transfer(changing, Path.Combine(Root, "Pozno"), [late], Logs, 1, Cleanup.Immediately, [late]);
             now.Copy(default);
@@ -453,6 +464,25 @@ internal static class Program
             grown.Copy(default);
             grown.Clean(default);
             Check(growing.Deleted.Count == 0 && grown.Kept == 1, "nowy plik w zestawie blokuje usunięcie");
+            // Ten sam przypadek, ale plik pojawia się dopiero przy ostatniej kontroli, np. po pauzie.
+            using var slowly = new Simulated { ShortAt = "", LateExtra = "b.aae" };
+            var pair2 = Scan(slowly)[1..3];
+            var last = new Transfer(slowly, Path.Combine(Root, "Pozniej"), pair2, Logs, 1, Cleanup.AtEnd, pair2);
+            last.Copy(default);
+            last.Clean(default);
+            Check(slowly.Deleted.Count == 0 && last.Kept == 1, "nowy plik po pauzie blokuje usunięcie całej pary");
+            using var stop = new CancellationTokenSource();
+            stop.Cancel();
+            for (int i = 0; i < 60; i++)
+            {
+                using var early = new FolderSource.LimitedStream(new MemoryStream([1]), stop.Token);
+                try { _ = early.Read(new byte[1], 0, 1); } catch (OperationCanceledException) { }
+            }
+            Check(SpinWait.SpinUntil(() => FolderSource.Stuck == 0, 5000), "anulowane odczyty nie zajmują limitu");
+            // Pauza zatrzymuje też przeszukiwanie archiwum.
+            int waits = 0;
+            var held = new Entry("a.mp4", "a.mp4", 5, null) { Guarded = true, Original = new(900, 0, false, false, false, sign) };
+            Check(OriginalArchive.Match([held], folder, _ => { }, default, () => waits++) == 1 && waits >= 2, "pauza podczas szukania oryginałów");
             // Zmiana danych drugiego elementu wykryta przed usunięciem pierwszego.
             using var stale = new Simulated { ShortAt = "", StaleAt = "b.mov" };
             var pair = Scan(stale)[1..3];
@@ -548,6 +578,12 @@ internal static class Program
     static extern int SqlRun(nint db, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string sql, nint a, nint b, nint c);
     [System.Runtime.InteropServices.DllImport("winsqlite3.dll", EntryPoint = "sqlite3_close")]
     static extern int SqlClose(nint db);
+    static readonly string Zeros = OriginalArchive.Signature(new MemoryStream(new byte[5]), default);
+    static string Sum(string file)
+    {
+        using var stream = File.OpenRead(file);
+        return OriginalArchive.Signature(stream, default);
+    }
     static void Sql(string file, string text)
     {
         if (SqlOpen(file, out nint db) != 0 || SqlRun(db, text, 0, 0, 0) != 0) throw new IOException("Błąd bazy testowej.");
@@ -588,7 +624,9 @@ internal static class Program
         public Action<Entry>? OnRead { get; init; }
         public string? Extra { get; init; }
         public string? StaleAt { get; init; }
-        public IEnumerable<string> Related(Entry item) => Extra == null ? [] : [Extra];
+        public IEnumerable<string> Related(Entry item) => (asked++ > 0 ? LateExtra ?? Extra : Extra) is { } name ? [name] : [];
+        public string? LateExtra { get; init; }
+        int asked;
         public void Verify(Entry item) { if (item.Name == StaleAt) throw new IOException("Zmiana danych"); }
         public Stream Read(Entry item, CancellationToken token = default)
         {
@@ -668,7 +706,7 @@ internal static class Program
         shell.Current.ShowActivity(SourceKind.Photos, "45%");
         shell.Current.ShowActivity(SourceKind.Usb, "pauza");
         Capture("rownolegle.png");
-        CloudOriginal Cloud(long size, long motion, bool exact) => new(size, motion, exact, false);
+        CloudOriginal Cloud(long size, long motion, bool exact) => new(size, motion, exact, false, false, Zeros);
         Entry[] files =
         [
             new("1", "film.mp4", 5, null) { Guarded = true, Original = Cloud(17_126_000_000, 0, false) },
