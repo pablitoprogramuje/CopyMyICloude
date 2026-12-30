@@ -436,7 +436,7 @@ internal static class Program
         Check(converted.Errors == 0 && converted.Total == 19 && converted.Processed == 19 && film.Size == 19 && film.KeepReason != null,
             "nowy rozmiar po pobraniu i dalsza ochrona oryginału");
 
-        foreach (int code in new[] { unchecked((int)0x802A0002), unchecked((int)0x800701B1), unchecked((int)0x800703E3) })
+        foreach (int code in new[] { unchecked((int)0x80070141), unchecked((int)0x802A0002), unchecked((int)0x800701B1), unchecked((int)0x800703E3) })
             Check(Phone.IsLostCode(code), $"utrata USB 0x{code:X8}");
         Check(!Phone.IsLostCode(unchecked((int)0x80070005)), "odmowa dostępu nie oznacza utraty USB");
         foreach (var mode in new[] { Cleanup.Never, Cleanup.Immediately })

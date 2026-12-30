@@ -16,6 +16,7 @@ public partial class AboutWindow : Window
 
     internal static readonly Release[] Releases =
     [
+        new("1.5.1", "Kopiowanie zatrzymuje się także po komunikacie „Urządzenie jest nieosiągalne”."),
         new("1.5.0", "Okno „O aplikacji” z wersją i historią zmian."),
         new("1.4.0", "Rozpoznawanie w archiwum oryginałów zgranych przez USB lub z iCloud.com."),
         new("1.3.0", "Równoległe zadania dla każdego źródła. Porównanie kopii z oryginałem przed usunięciem."),

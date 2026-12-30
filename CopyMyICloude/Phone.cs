@@ -214,7 +214,7 @@ internal sealed class Phone : ISource
     // Urządzenie nie istnieje, przerwana operacja, sesja WPD zamknięta, rozłączony obiekt lub telefon.
     public bool IsLost(Exception error) => IsLostCode(error.HResult);
     internal static bool IsLostCode(int code) => unchecked((uint)code) is
-        0x800701B1 or 0x800703E3 or 0x802A0002 or 0x80010108 or 0x8007048F;
+        0x80070141 or 0x800701B1 or 0x800703E3 or 0x802A0002 or 0x80010108 or 0x8007048F;
 
     public Stream Read(Entry item, CancellationToken token = default)
     {
