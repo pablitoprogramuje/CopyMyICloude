@@ -43,7 +43,7 @@ internal static class Paths
         return file;
     }
 
-    static bool Within(string path, string root) =>
+    internal static bool Within(string path, string root) =>
         path.Equals(root, StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + "\\", StringComparison.OrdinalIgnoreCase);
 

@@ -32,9 +32,27 @@ Po wybraniu **iPhone przez USB** aplikacja odczytuje zajęte i wolne miejsce z u
 
 Po wybraniu **Zdjęcia w iCloud** lub **iCloud Drive** aplikacja wyszukuje folder zarejestrowany w Windows i odczytuje listę. Nie trzeba przypinać całej zawartości do dysku. Zwykły import przez USB działa również bez zainstalowanego iCloud. Do importu z chmury potrzebne jest włączenie wybranej usługi w iCloud dla Windows.
 
-Pasek iCloud pokazuje rozmiar plików pozostałych z odczytanej listy. Maleje dopiero po potwierdzonym usunięciu. Przycisk **Miejsce w iCloud** otwiera aplikację Apple z [wykresem całego konta](https://support.apple.com/pl-pl/guide/icloud-windows/icwb50af6a77/icloud). Obejmuje on również inne usługi i kopie zapasowe. Podczas pierwszej synchronizacji zaczekaj na zakończenie aktualizacji w aplikacji Apple i ponownie odczytaj listę. W razie wykrycia zmian odśwież ją przed rozpoczęciem usuwania.
+Pasek iCloud pokazuje rozmiar plików w Windows. Pod nim, dla Zdjęć w iCloud, aplikacja podaje rozmiar oryginałów i filmów Live Photo w chmurze oraz liczbę plików dostępnych w innej wersji. Dane pochodzą z lokalnej bazy iCloud dla Windows, otwieranej tylko do odczytu. Pasek maleje dopiero po potwierdzonym usunięciu. Przycisk **Miejsce w iCloud** otwiera aplikację Apple z [wykresem całego konta](https://support.apple.com/pl-pl/guide/icloud-windows/icwb50af6a77/icloud). Obejmuje on również inne usługi i kopie zapasowe. Podczas pierwszej synchronizacji zaczekaj na zakończenie aktualizacji w aplikacji Apple i ponownie odczytaj listę. W razie wykrycia zmian odśwież ją przed rozpoczęciem usuwania.
 
 **Ważne przy pełnym iCloud** — [Apple ostrzega](https://support.apple.com/pl-pl/108922), że po przekroczeniu limitu miejsca usuniętych zdjęć i filmów może nie dać się odzyskać. Sprawdź kopię na drugim niezależnym nośniku.
+
+## Oryginały w Zdjęciach iCloud
+
+Rozmiar folderu w Windows może różnić się od rozmiaru w iCloud, bo Windows nie zawsze udostępnia oryginał. Takie pozycje są oznaczone na liście i **nigdy nie są usuwane z iCloud**. Można je kopiować, a raport zapisuje powód w polu `Note`.
+
+| Oznaczenie | Znaczenie |
+| --- | --- |
+| Inna wersja | Windows udostępnia wersję edytowaną lub zmniejszoną. Pod rozmiarem widać rozmiar oryginału. |
+| Konwersja | iCloud zamienia film HEVC na zgodny format podczas pobierania. Rozmiar na liście jest szacunkowy do chwili pobrania. |
+| Bez filmu Live | W Windows jest samo zdjęcie Live Photo, bez części filmowej. |
+| Bez RAW | W iCloud jest druga wersja zdjęcia, której Windows nie udostępnia. |
+| Niepewny | Brakuje danych potwierdzających oryginał, np. po zmianie formatu bazy przez Apple. |
+
+Oryginały takich plików pobierz z iCloud.com albo przez USB. Tuż przed usunięciem aplikacja ponownie sprawdza dane oryginału. Jedna oznaczona pozycja chroni cały zestaw o tej samej nazwie bazowej. Pobieranie konwertowanego filmu może chwilowo kończyć się błędem iCloud. Aplikacja ponawia je do sześciu razy.
+
+## Pusty odczyt lub utrata telefonu
+
+Komunikat o pustym pliku oznacza, że telefon podał rozmiar, ale nie przekazał danych. Oryginał może być tylko w iCloud albo iPhone nie przygotował zgodnej wersji. W ustawieniach Zdjęć na iPhonie wybierz **Zachowaj oryginały** przy przenoszeniu na Maca lub PC, podłącz telefon ponownie i odśwież listę. Po utracie połączenia USB kopiowanie zatrzymuje się, a pozostałe pliki czekają na ponowne uruchomienie.
 
 ## Duże biblioteki i wznawianie
 
@@ -71,6 +89,6 @@ dotnet publish CopyMyICloude/CopyMyICloude.csproj -c Release -r win-x64 --self-c
 
 Testy korzystają z jednorazowego katalogu tymczasowego. Zestaw obejmuje kolizje nazw, zmiany po weryfikacji, pauzę, anulowanie, przerwany odczyt, usuwanie na sztucznych danych oraz listę 38 000 wpisów. Próba WPD sprawdza interfejsy systemowe i liczbę urządzeń. Transfer z rzeczywistego telefonu, synchronizację z iCloud i zapis na konkretnym NAS trzeba zweryfikować osobno.
 
-Dodatkowo `dotnet run --project Testy -c Release --no-build -- --icloud` sprawdza wykrywanie folderów bez odczytu ich zawartości. Opcja `--okno` zapisuje trzy podglądy interfejsu na danych przykładowych w bieżącym katalogu.
+Dodatkowo `dotnet run --project Testy -c Release --no-build -- --icloud` sprawdza wykrywanie folderów bez odczytu ich zawartości. Opcja `--okno` zapisuje cztery podglądy interfejsu na danych przykładowych w bieżącym katalogu.
 
-Warianty diagnostyki sprzętu wymagają jawnego wywołania. Opcja `--lista usb`, `--lista zdjecia` lub `--lista drive` odczytuje metadane i podaje zbiorcze liczby bez nazw. Opcje `--odczyt usb` oraz `--odczyt zdjecia` dodatkowo odczytują do pamięci do trzech zdjęć o rozmiarze do 16 MB i porównują sumy SHA-256. iCloud może pobrać te zdjęcia do pamięci podręcznej. Diagnostyka nie usuwa plików użytkownika.
+Warianty diagnostyki sprzętu wymagają jawnego wywołania. Opcja `--lista usb`, `--lista zdjecia` lub `--lista drive` odczytuje metadane i podaje zbiorcze liczby bez nazw. Opcje `--odczyt usb` oraz `--odczyt zdjecia` dodatkowo odczytują do pamięci do trzech zdjęć o rozmiarze do 16 MB i porównują sumy SHA-256. iCloud może pobrać te zdjęcia do pamięci podręcznej. Opcja `--konwersja` pobiera z iCloud do trzech najmniejszych konwertowanych filmów i kopiuje je do katalogu tymczasowego. Diagnostyka nie usuwa plików użytkownika.

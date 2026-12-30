@@ -118,7 +118,7 @@
       </ListBox.ItemContainerStyle>
       <ListBox.ItemTemplate>
        <DataTemplate>
-        <Grid Height="59" Margin="19,0,18,0" ToolTip="{Binding Detail}" Background="Transparent" MouseLeftButtonUp="RowClick">
+        <Grid Height="59" Margin="19,0,18,0" ToolTip="{Binding Hint}" Background="Transparent" MouseLeftButtonUp="RowClick">
          <Grid.ColumnDefinitions><ColumnDefinition Width="35"/><ColumnDefinition Width="45"/><ColumnDefinition/><ColumnDefinition Width="78"/><ColumnDefinition Width="97"/><ColumnDefinition Width="110"/></Grid.ColumnDefinitions>
          <CheckBox IsChecked="{Binding Chosen,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanChoose}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Name}"/>
          <Border Grid.Column="1" Width="34" Height="34" CornerRadius="8" Background="{Binding Tint}" HorizontalAlignment="Left">
@@ -129,7 +129,12 @@
           <TextBlock Text="{Binding Folder}" Foreground="#657590" FontSize="12" TextTrimming="CharacterEllipsis"/>
          </StackPanel>
          <TextBlock Grid.Column="3" Text="{Binding Extension}" HorizontalAlignment="Center" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
-         <TextBlock Grid.Column="4" Text="{Binding DisplaySize}" HorizontalAlignment="Right" FontSize="13"/>
+         <StackPanel Grid.Column="4" VerticalAlignment="Center">
+          <TextBlock Text="{Binding DisplaySize}" HorizontalAlignment="Right" FontSize="13"/>
+          <TextBlock Text="{Binding OriginalSize}" HorizontalAlignment="Right" FontSize="11" Foreground="#A35A00">
+           <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers></Style></TextBlock.Style>
+          </TextBlock>
+         </StackPanel>
          <TextBlock Grid.Column="5" Text="{Binding Status}" HorizontalAlignment="Right" Foreground="{Binding Ink}" FontSize="13" FontWeight="SemiBold"/>
         </Grid>
        </DataTemplate>

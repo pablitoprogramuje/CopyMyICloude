@@ -39,6 +39,7 @@ internal static class Program
             if (args.Length == 1 && args[0] == "--okno") { Render(); return 0; }
             if (args is ["--odczyt" or "--lista", "usb" or "zdjecia" or "drive"])
                 return Task.Run(() => Probe(args[1], args[0] == "--odczyt")).GetAwaiter().GetResult();
+            if (args.Length == 1 && args[0] == "--konwersja") return Conversion();
             if (args.Length == 1 && args[0] == "--usb")
             {
                 Task.Run(() =>
@@ -69,6 +70,7 @@ internal static class Program
                 return 0;
             }
             LocalTests();
+            CloudTests();
             UsbTests();
             Console.WriteLine($"Zakończono pomyślnie. Liczba prób: {checks}.");
             return 0;
@@ -89,7 +91,7 @@ internal static class Program
         {
             using ISource source = kind == "usb" ? Phone.Connect() :
                 new FolderSource(Cloud.Locations(kind == "drive" ? SourceKind.Drive : SourceKind.Photos)
-                .First(Directory.Exists));
+                .First(Directory.Exists), kind != "drive");
             if (source is Phone phone) Console.WriteLine($"Pamięć: {phone.Space()}");
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(8));
             int errors = 0;
@@ -101,6 +103,11 @@ internal static class Program
                 if (items.Count % 10000 == 0) Console.WriteLine($"Skan: {items.Count} elementów, {sw.Elapsed.TotalSeconds:0.0} s");
             }, _ => errors++, timeout.Token);
             Console.WriteLine($"Lista {kind}: {items.Count} pozycji, zdjęcia {items.Count(i => i.Kind == Category.Picture)}, filmy {items.Count(i => i.Kind == Category.Video)}, bajty {items.Sum(i => Math.Max(i.Size, 0))}, nieznane rozmiary {items.Count(i => i.Size < 0)}, ostrzeżenia {errors}, czas {sw.Elapsed.TotalSeconds:0.00} s");
+            if (kind == "zdjecia")
+            {
+                Console.WriteLine($"Oryginały w iCloud: {items.Sum(i => i.Original?.Size ?? 0)}, filmy Live: {items.Sum(i => i.Original?.MotionSize ?? 0)}, można usunąć: {Transfer.Removable(items)}");
+                foreach (var group in items.GroupBy(i => i.Status)) Console.WriteLine($"  {group.Key}: {group.Count()}");
+            }
             if (kind == "drive" || !sample) return 0;
             long total = 0;
             int verified = 0;
@@ -136,6 +143,21 @@ internal static class Program
             Console.WriteLine($"Błąd odczytu {kind}: {ex.GetType().Name} 0x{ex.HResult:X8}, metoda {ex.TargetSite?.Name}");
             return 1;
         }
+    }
+
+    // Tylko na wyraźne żądanie. Kopiuje do katalogu tymczasowego trzy najmniejsze niepobrane filmy, bez usuwania źródła.
+    static int Conversion()
+    {
+        using var source = new FolderSource(Cloud.Locations(SourceKind.Photos).First(Directory.Exists), true);
+        var films = Scan(source).Where(x => x.Offline && x.Status == "Konwersja").OrderBy(x => x.Size).Take(3).ToArray();
+        var before = films.Select(x => x.Size).ToArray();
+        var job = new Transfer(source, Path.Combine(Root, "Filmy"), films, Logs, 3);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        try { job.Copy(limit.Token); } catch (OperationCanceledException) { Console.WriteLine("Przekroczono czas próby."); }
+        for (int i = 0; i < films.Length; i++)
+            Console.WriteLine($"{films[i].State}: lista {before[i]}, po pobraniu {films[i].Size}, oryginał {films[i].Original?.Size}, błąd: {(films[i].State == Result.Failed ? films[i].Detail : "brak")}");
+        Console.WriteLine($"Błędy: {job.Errors}, suma {job.Processed}/{job.Total}");
+        return job.Errors == 0 && job.Completed == films.Length ? 0 : 1;
     }
 
     static void LocalTests()
@@ -257,6 +279,99 @@ internal static class Program
         Console.WriteLine($"Próba lokalna 100 MB: {begin.ElapsedMilliseconds} ms, {100 / begin.Elapsed.TotalSeconds:0.0} MB/s");
     }
 
+    static void CloudTests()
+    {
+        string input = Directory.CreateDirectory(Path.Combine(Root, "Biblioteka")).FullName;
+        string db = Path.Combine(Root, "client.db");
+        var rows = new (string Name, int Local, long Original, long Motion, string Key, int Edits, long Alternative)[]
+        {
+            ("dobry.heic", 10, 10, 0, "resOriginalRes", 0, 0), ("edycja.mp4", 10, 90, 0, "resVidMedRes", 1, 0),
+            ("konwersja.mov", 23, 10, 0, "resOriginalRes", 0, 0), ("live.heic", 10, 10, 5, "resOriginalRes", 0, 0),
+            ("raw.jpg", 10, 10, 0, "resOriginalRes", 0, 70), ("para.heic", 10, 10, 0, "resOriginalRes", 0, 0),
+            ("para.mov", 23, 10, 0, "resOriginalRes", 0, 0)
+        };
+        var sql = new System.Text.StringBuilder("CREATE TABLE server_items(asset_id,orig_size,compl_size,has_edits,alt_size);CREATE TABLE fingerprint_paths(fingerprint,asset_key,path);");
+        foreach (var r in rows)
+        {
+            string file = Path.Combine(input, r.Name);
+            File.WriteAllBytes(file, RandomNumberGenerator.GetBytes(r.Local));
+            sql.Append($"INSERT INTO server_items VALUES('{r.Name}',{r.Original},{r.Motion},{r.Edits},{r.Alternative});INSERT INTO fingerprint_paths VALUES('{r.Name}','{r.Key}','{file}');");
+        }
+        File.WriteAllText(Path.Combine(input, "nieznany.jpg"), "x");
+        Sql(db, sql.ToString());
+        using var source = new FolderSource(input, true, db);
+        var list = Scan(source);
+        Entry Item(string name) => list.Single(x => x.Name == name);
+        Check(Item("dobry.heic").KeepReason == null && Item("dobry.heic").Status == "Gotowy", "potwierdzony oryginał z iCloud");
+        foreach (var (name, label) in new[] { ("edycja.mp4", "Inna wersja"), ("konwersja.mov", "Konwersja"),
+            ("live.heic", "Bez filmu Live"), ("raw.jpg", "Bez RAW"), ("nieznany.jpg", "Niepewny") })
+            Check(Item(name).KeepReason != null && Item(name).Status == label, "blokada usuwania: " + label);
+        Check(Item("edycja.mp4").OriginalSize == "oryg. 90 B" && Item("dobry.heic").OriginalSize == "", "rozmiar oryginału na liście");
+        Check(Transfer.Removable(list) == 1, "niepewny film chroni zdjęcie z zestawu");
+        foreach (var mode in new[] { Cleanup.AtEnd, Cleanup.Immediately })
+        {
+            var job = new Transfer(source, Path.Combine(Root, "Chmura" + mode), list, Logs, 2, mode, list);
+            job.Copy(default);
+            if (mode == Cleanup.AtEnd)
+            {
+                Sql(db, "UPDATE server_items SET orig_size=11 WHERE asset_id='dobry.heic'");
+                job.Clean(default);
+                Check(job.Removed == 0 && job.Kept == 1 && File.Exists(Item("dobry.heic").Id), "zmiana w iCloud po odczycie listy blokuje usunięcie");
+                Sql(db, "UPDATE server_items SET orig_size=10 WHERE asset_id='dobry.heic'");
+                continue;
+            }
+            Check(job.Errors == 0 && job.Removed == 1 && job.Guarded == list.Length - 1 && !File.Exists(Item("dobry.heic").Id) &&
+                list.Where(x => x.Name != "dobry.heic").All(x => File.Exists(x.Id)), "usunięty wyłącznie potwierdzony oryginał");
+            Check(File.ReadAllLines(job.Report).Any(x => x.Contains("konwersja.mov") && x.Contains("\"Note\":\"")), "raport opisuje wersję inną niż oryginał");
+        }
+        using var missing = new FolderSource(input, true, Path.Combine(Root, "brak.db"));
+        Check(Scan(missing).All(x => x.KeepReason != null), "brak bazy iCloud blokuje każde usunięcie");
+        File.WriteAllText(Path.Combine(Root, "zla.db"), "to nie jest baza");
+        Check(PhotoLibrary.Load(Path.Combine(Root, "zla.db")) == null, "uszkodzona baza iCloud");
+        using var ordinary = new FolderSource(input, false, Path.Combine(Root, "brak.db"));
+        Check(Scan(ordinary).All(x => x.KeepReason == null), "zwykły folder bez ograniczeń iCloud");
+
+        // Pobranie z chmury zmienia rozmiar i datę wyłącznie dla pliku oznaczonego na liście jako niepobrany.
+        var film = Scan(source).Single(x => x.Name == "konwersja.mov");
+        File.WriteAllBytes(film.Id, new byte[19]);
+        Throws<IOException>(() => source.Read(film).Dispose(), "zmiana pobranego pliku nadal jest błędem");
+        film.MarkOffline();
+        var converted = new Transfer(source, Path.Combine(Root, "Konwersja"), [film], Logs, 1);
+        converted.Copy(default);
+        Check(converted.Errors == 0 && converted.Total == 19 && converted.Processed == 19 && film.Size == 19 && film.KeepReason != null,
+            "nowy rozmiar po pobraniu i dalsza ochrona oryginału");
+
+        foreach (int code in new[] { unchecked((int)0x802A0002), unchecked((int)0x800701B1), unchecked((int)0x800703E3) })
+            Check(Phone.IsLostCode(code), $"utrata USB 0x{code:X8}");
+        Check(!Phone.IsLostCode(unchecked((int)0x80070005)), "odmowa dostępu nie oznacza utraty USB");
+        foreach (var mode in new[] { Cleanup.Never, Cleanup.Immediately })
+        {
+            using var phone = new Simulated { LostAt = "b.heic" };
+            var files = Scan(phone);
+            var job = new Transfer(phone, Path.Combine(Root, "Utrata" + mode), files, Logs, 1, mode, files);
+            Exception? error = null;
+            try { job.Copy(default); } catch (Exception ex) { error = ex.GetBaseException(); }
+            Check(error is SourceLostException && error.Message.Contains("Gotowe kopie: 1, nieskopiowane: 3") && job.Errors == 1 &&
+                files[2].State == Result.Waiting && files[3].State == Result.Waiting, $"utrata USB zatrzymuje zadanie ({mode})");
+        }
+        using var hollow = new Simulated { EmptyAt = "a.heic" };
+        var empty = new Transfer(hollow, Path.Combine(Root, "Puste"), Scan(hollow)[..1], Logs, 1);
+        empty.Copy(default);
+        Check(empty.EmptyReads == 1 && empty.Errors == 1, "czytelny opis pustego odczytu");
+    }
+
+    [System.Runtime.InteropServices.DllImport("winsqlite3.dll", EntryPoint = "sqlite3_open16", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SqlOpen(string file, out nint db);
+    [System.Runtime.InteropServices.DllImport("winsqlite3.dll", EntryPoint = "sqlite3_exec")]
+    static extern int SqlRun(nint db, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string sql, nint a, nint b, nint c);
+    [System.Runtime.InteropServices.DllImport("winsqlite3.dll", EntryPoint = "sqlite3_close")]
+    static extern int SqlClose(nint db);
+    static void Sql(string file, string text)
+    {
+        if (SqlOpen(file, out nint db) != 0 || SqlRun(db, text, 0, 0, 0) != 0) throw new IOException("Błąd bazy testowej.");
+        SqlClose(db);
+    }
+
     static void UsbTests()
     {
         Task.Run(() =>
@@ -281,7 +396,12 @@ internal static class Program
         {
             foreach (string name in new[] { "a.heic", "b.heic", "b.mov", "c.heic" }) add(new(name, name, 5, null));
         }
-        public Stream Read(Entry item) => new MemoryStream(new byte[item.Name == "b.mov" ? 2 : 5]);
+        public Stream Read(Entry item, CancellationToken token = default) =>
+            item.Name == LostAt ? throw new System.Runtime.InteropServices.COMException("Rozłączono", unchecked((int)0x802A0002)) :
+            new MemoryStream(new byte[item.Name == EmptyAt ? 0 : item.Name == "b.mov" ? 2 : 5]);
+        public string? LostAt { get; init; }
+        public string? EmptyAt { get; init; }
+        public bool IsLost(Exception error) => Phone.IsLostCode(error.HResult);
         public void Remove(Entry item, byte[] digest, CancellationToken token, Action beforeDelete)
         {
             beforeDelete();
@@ -321,6 +441,14 @@ internal static class Program
         window.Subtitle.Text = "Widoczne pliki: 38 000 z 38 000   •   Łącznie 200 GB";
         window.Selected.Text = "Zaznaczono: 0   •   0 B";
         Capture("lista.png");
+        window.Files.ItemsSource = new[]
+        {
+            new Entry("1", @"Photos\IMG_0001.HEIC", 2_400_000, null) { Guarded = true, Original = new(2_400_000, 0, true, false) },
+            new Entry("2", @"Photos\IMG_0002.HEIC", 2_600_000, null) { Guarded = true, Original = new(2_600_000, 4_100_000, true, false) },
+            new Entry("3", @"Photos\IMG_0003.MOV", 789_200_000, null) { Guarded = true, Original = new(343_100_000, 0, true, false) },
+            new Entry("4", @"Photos\film.mp4", 2_156_000_000, null) { Guarded = true, Original = new(17_126_000_000, 0, false, false) }
+        };
+        Capture("icloud.png");
         window.Width = 1000;
         window.Height = 635;
         window.DrawPhone(StorageInfo.FromDevice(256_000_000_000, 16_000_000_000), 2_500_000_000);

@@ -19,8 +19,43 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
     public string Folder { get; } = Path.GetDirectoryName(relative) ?? "";
     public string Extension { get; } = Path.GetExtension(relative).TrimStart('.').ToUpperInvariant();
     public string DisplaySize => Format.Bytes(Size);
-    public long Size => size;
-    public DateTime? Modified => modified;
+    public long Size { get; private set; } = size;
+    public DateTime? Modified { get; private set; } = modified;
+    // Dotyczy plików ze Zdjęć w iCloud. Bez pewnego oryginału źródło pozostaje na miejscu.
+    internal bool Guarded { get; init; }
+    internal bool Offline { get; private set; }
+    internal CloudOriginal? Original { get; init; }
+    internal void MarkOffline() => Offline = true;
+    internal void Adopt(long length, DateTime time)
+    {
+        Size = length;
+        Modified = time;
+        Offline = false;
+        foreach (var name in new[] { nameof(DisplaySize), nameof(Status), nameof(Ink), nameof(Hint) }) Notify(name);
+    }
+    bool Different => Original is { } cloud && (!cloud.Exact || cloud.Size != Size);
+    public string OriginalSize => Different ? $"oryg. {Format.Bytes(Original!.Size)}" : "";
+    // Null oznacza, że plik można usunąć po sprawdzeniu kopii.
+    internal string? KeepReason => !Guarded ? null : Original switch
+    {
+        null => "Nie udało się potwierdzić w danych iCloud, że to oryginał.",
+        { Ambiguous: true } => "iCloud wskazuje kilka zdjęć dla tego pliku. Nie można ustalić oryginału.",
+        { Exact: false } o => $"Windows udostępnia wersję edytowaną lub zmniejszoną ({Format.Bytes(Size)}). Oryginał w iCloud ma {Format.Bytes(o.Size)}.",
+        { } o when o.Size != Size => $"iCloud konwertuje ten film w Windows. Oryginał w iCloud ma {Format.Bytes(o.Size)}.",
+        { MotionSize: > 0 } o => $"Windows nie udostępnia filmu Live Photo ({Format.Bytes(o.MotionSize)}).",
+        { HasAlternative: true } => "iCloud ma drugą wersję tego zdjęcia (np. RAW), której Windows nie udostępnia.",
+        _ => null
+    };
+    string ReadyLabel => KeepReason == null ? "Gotowy" : Original switch
+    {
+        null or { Ambiguous: true } => "Niepewny",
+        { Exact: false } => "Inna wersja",
+        { } o when o.Size != Size => "Konwersja",
+        { MotionSize: > 0 } => "Bez filmu Live",
+        _ => "Bez RAW"
+    };
+    public string? Hint => KeepReason is not { } reason ? Detail :
+        (Detail == null || Detail == reason ? "" : Detail + "\n") + reason + " Plik pozostanie w iCloud.";
     public Category Kind => Extension switch {
         "JPG" or "JPEG" or "HEIC" or "HEIF" or "DNG" or "TIFF" or "TIF" or "GIF" or "WEBP" or
         "PNG" or "BMP" or "AVIF" or "RAW" or "JXL" => Category.Picture,
@@ -36,11 +71,11 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
     public string Status => State switch {
         Result.Reading => "Odczyt", Result.Checking => "Sprawdzam", Result.Copied => "Skopiowano",
         Result.Existing => "Już jest", Result.Removed => "Usunięto", Result.Kept => "Zachowano",
-        Result.Failed => "Błąd", _ => "Gotowy"
+        Result.Failed => "Błąd", _ => ReadyLabel
     };
     public string Ink => State switch { Result.Failed or Result.Kept => "#AF421D",
-        Result.Waiting => "#627389", _ => "#087C69" };
-    public string? Detail { get; set { field = value; Notify(nameof(Detail)); } }
+        Result.Waiting => KeepReason == null ? "#627389" : "#A35A00", _ => "#087C69" };
+    public string? Detail { get; set { field = value; Notify(nameof(Detail)); Notify(nameof(Hint)); } }
     public event PropertyChangedEventHandler? PropertyChanged;
     void Notify(string name) => PropertyChanged?.Invoke(this, new(name));
 }
@@ -70,12 +105,19 @@ internal interface ISource : IDisposable
     string Key { get; }
     string? Root { get; }
     void Scan(Action<Entry> add, Action<string> warning, CancellationToken token);
-    Stream Read(Entry item);
+    Stream Read(Entry item, CancellationToken token = default);
+    // Po utracie urządzenia dalsze próby odczytu nie mają sensu.
+    bool IsLost(Exception error) => false;
     void Remove(Entry item, byte[] digest, CancellationToken token, Action beforeDelete);
 }
 
-internal sealed class FolderSource(string directory) : ISource
+internal sealed class FolderSource(string directory, bool photos = false, string? database = null) : ISource
 {
+    // Przejściowe błędy pobierania z chmury. iCloud zwraca je także w trakcie konwersji filmu.
+    static readonly int[] CloudBusy = [388, 389, 391, 393, 426];
+    static readonly int[] Delays = [2, 5, 10, 20, 30];
+    readonly string[] photoRoots = Cloud.Locations(SourceKind.Photos).Where(Path.IsPathFullyQualified)
+        .Select(Path.TrimEndingDirectorySeparator).ToArray();
     public string Root { get; } = Paths.Normal(directory);
     public string Key => Root;
     public void Dispose() { }
@@ -84,6 +126,7 @@ internal sealed class FolderSource(string directory) : ISource
     {
         Paths.CheckStatePath(Root);
         Paths.CheckTree(Root, allowCloud: true);
+        var library = PhotoLibrary.Load(database);
         var pending = new Stack<DirectoryInfo>();
         pending.Push(new(Root));
         while (pending.TryPop(out var folder))
@@ -106,7 +149,16 @@ internal sealed class FolderSource(string directory) : ISource
                         }
                         if (node is DirectoryInfo sub) pending.Push(sub);
                         else if (node is FileInfo file)
-                            add(new(file.FullName, Path.GetRelativePath(Root, file.FullName), file.Length, file.LastWriteTimeUtc));
+                        {
+                            var original = library?.GetValueOrDefault(file.FullName);
+                            var entry = new Entry(file.FullName, Path.GetRelativePath(Root, file.FullName), file.Length, file.LastWriteTimeUtc)
+                            {
+                                Original = original,
+                                Guarded = IsPhoto(file.FullName, original)
+                            };
+                            if (entry.Guarded && IsOffline(file.Attributes)) entry.MarkOffline();
+                            add(entry);
+                        }
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     { warning($"{node.Name}: {ex.Message}"); }
@@ -117,10 +169,38 @@ internal sealed class FolderSource(string directory) : ISource
         }
     }
 
-    public Stream Read(Entry item)
+    bool IsPhoto(string path, CloudOriginal? original) =>
+        photos || original != null || photoRoots.Any(root => Paths.Within(path, root));
+
+    static bool IsOffline(FileAttributes attributes) => ((int)attributes & 0x00441000) != 0;
+
+    // iCloud konwertuje filmy dopiero przy pobieraniu. Zmienia wtedy rozmiar i datę pliku z listy.
+    static void Download(Entry item, string path, CancellationToken token)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                using (var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1)) probe.ReadByte();
+                using var ready = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
+                item.Adopt(ready.Length, File.GetLastWriteTimeUtc(ready.SafeFileHandle));
+                return;
+            }
+            catch (IOException ex) when ((ex.HResult & 0xFFFF0000) == 0x80070000 && CloudBusy.Contains(ex.HResult & 0xFFFF))
+            {
+                if (attempt >= Delays.Length)
+                    throw new IOException($"iCloud nie udostępnił pliku mimo {attempt + 1} prób. Spróbuj później lub otwórz go w Eksploratorze. {ex.Message}");
+                token.WaitHandle.WaitOne(TimeSpan.FromSeconds(Delays[attempt]));
+            }
+        }
+    }
+
+    public Stream Read(Entry item, CancellationToken token = default)
     {
         var path = Paths.Under(Root, item.Relative);
         Paths.CheckTree(path, allowCloud: true);
+        if (item.Offline) Download(item, path, token);
         var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
         try
         {
@@ -135,6 +215,9 @@ internal sealed class FolderSource(string directory) : ISource
     {
         var path = Paths.Under(Root, item.Relative);
         Paths.CheckTree(path, allowCloud: true);
+        // Zdjęcie mogło zostać zmienione na innym urządzeniu już po odczytaniu listy.
+        if (item.Guarded && (item.KeepReason != null || PhotoLibrary.Find(path, database) != item.Original))
+            throw new IOException("Dane oryginału w iCloud zmieniły się. Odśwież listę. Plik pozostawiono.");
         Paths.DeleteMatching(path, item, digest, token, beforeDelete);
     }
 }

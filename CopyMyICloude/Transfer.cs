@@ -7,7 +7,9 @@ namespace CopyMyICloude;
 
 internal enum Cleanup { Never, AtEnd, Immediately }
 internal sealed record Receipt(Entry Item, string Path, byte[] Hash, bool Existing);
-internal sealed record LogLine(DateTimeOffset Time, string File, string Status, string? Target, string? Sha256, string? Error);
+internal sealed record LogLine(DateTimeOffset Time, string File, string Status, string? Target, string? Sha256, string? Error, string? Note);
+internal sealed class EmptySourceException(string message) : IOException(message);
+internal sealed class SourceLostException(string message) : IOException(message);
 internal sealed class Transfer(ISource source, string destination, Entry[] items, string logDirectory, int workers,
     Cleanup mode = Cleanup.Never, IReadOnlyList<Entry>? catalog = null)
 {
@@ -16,7 +18,8 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     readonly object logLock = new();
     readonly ConcurrentDictionary<Entry, long> partial = new();
     readonly ManualResetEventSlim gate = new(true);
-    int completed, errors, skipped, removed, kept;
+    int completed, errors, skipped, removed, kept, guarded, empty;
+    long total = items.Sum(i => Math.Max(i.Size, 0));
     long processed, written, removedBytes;
     long nextSpaceCheck;
     public long RemovedBytes => Interlocked.Read(ref removedBytes);
@@ -27,9 +30,12 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     public int Errors => Volatile.Read(ref errors);
     public int Removed => Volatile.Read(ref removed);
     public int Kept => Volatile.Read(ref kept);
+    // Pozycje celowo zachowane, bo Windows nie udostępnia ich oryginału.
+    public int Guarded => Volatile.Read(ref guarded);
+    public int EmptyReads => Volatile.Read(ref empty);
     public long Processed => Interlocked.Read(ref processed) + partial.Values.Sum();
     public long Written => Interlocked.Read(ref written);
-    public long Total { get; } = items.Sum(i => Math.Max(i.Size, 0));
+    public long Total => Interlocked.Read(ref total);
     public bool UnknownSizes { get; } = items.Any(i => i.Size < 0);
     public int Count => items.Length;
     public volatile string Current = "";
@@ -54,6 +60,11 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         if (selected.Any(i => i.Size <= 0))
             throw new IOException("Wyłącz usuwanie lub pomiń pliki puste i pliki o nieznanym rozmiarze.");
     }
+
+    // Liczba pozycji, które wolno usunąć. Jedna niepewna chroni cały zestaw.
+    public static int Removable(IEnumerable<Entry> selected) => selected
+        .GroupBy(Family, StringComparer.OrdinalIgnoreCase)
+        .Where(group => group.All(x => x.KeepReason == null)).Sum(group => group.Count());
 
     public void Copy(CancellationToken token)
     {
@@ -123,8 +134,18 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 if (receipt.Existing) Interlocked.Increment(ref skipped);
             }
             catch (OperationCanceledException) { item.State = Result.Waiting; throw; }
+            catch (Exception ex) when (source.IsLost(ex))
+            {
+                item.State = Result.Failed;
+                item.Detail = "Utracono połączenie z iPhone’em w trakcie kopiowania.";
+                Interlocked.Increment(ref errors);
+                Log(report, item, null, $"{item.Detail} {ex.Message}");
+                throw new SourceLostException($"Utracono połączenie z iPhone’em. Gotowe kopie: {Completed - Errors + 1:N0}, nieskopiowane: {Count - Completed + Errors - 1:N0}.\n\n" +
+                    "Podłącz i odblokuj telefon, odśwież listę i uruchom kopiowanie do tego samego folderu. Gotowe kopie zostaną pominięte.");
+            }
             catch (Exception ex)
             {
+                if (ex is EmptySourceException) Interlocked.Increment(ref empty);
                 item.State = Result.Failed;
                 item.Detail = ex.Message;
                 Interlocked.Increment(ref errors);
@@ -142,7 +163,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         byte[]? expected = null;
         if (File.Exists(target))
         {
-            using (var original = source.Read(item))
+            using (var original = Open(item, token))
                 expected = Digest(original, item.Size, token, bytes => partial[item] = bytes);
             if (Matches(target, expected, token)) return new(item, target, expected, true);
             target = Path.Combine(Path.GetDirectoryName(target)!,
@@ -158,7 +179,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         try
         {
             byte[] calculated;
-            using (var original = source.Read(item))
+            using (var original = Open(item, token))
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.SequentialScan))
             {
                 owned = true;
@@ -179,6 +200,14 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             if (owned)
                 try { File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    Stream Open(Entry item, CancellationToken token)
+    {
+        long before = Math.Max(item.Size, 0);
+        var stream = source.Read(item, token);
+        Interlocked.Add(ref total, Math.Max(item.Size, 0) - before);
+        return stream;
     }
 
     static bool Matches(string path, byte[] expected, CancellationToken token)
@@ -203,6 +232,17 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
 
     bool RemoveGroup(Receipt[] group, TextWriter report, CancellationToken token)
     {
+        // Jedna niepewna pozycja chroni cały zestaw. Nie jest to błąd, więc pozostałe zestawy można usunąć.
+        if (group.Any(x => x.Item.KeepReason != null))
+        {
+            foreach (var copy in group)
+            {
+                copy.Item.State = Result.Kept;
+                Interlocked.Increment(ref guarded);
+                Log(report, copy.Item, copy, null, copy.Item.KeepReason ?? "Zachowano razem z powiązanym plikiem.");
+            }
+            return true;
+        }
         var locks = new List<FileStream>();
         Receipt current = group[0];
         try
@@ -220,7 +260,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                     throw new IOException("Plik w archiwum zmienił się. Przerwano usuwanie.");
                 if (group.Length > 1)
                 {
-                    using var original = source.Read(copy.Item);
+                    using var original = source.Read(copy.Item, token);
                     if (!Hash(original, token).SequenceEqual(copy.Hash))
                         throw new IOException("Zmieniono plik należący do zestawu. Przerwano usuwanie.");
                 }
@@ -257,10 +297,10 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         finally { foreach (var file in locks) file.Dispose(); }
     }
 
-    void Log(TextWriter report, Entry item, Receipt? receipt, string? error = null)
+    void Log(TextWriter report, Entry item, Receipt? receipt, string? error = null, string? note = null)
     {
         var line = new LogLine(DateTimeOffset.Now, item.Relative, item.Status, receipt?.Path,
-            receipt == null ? null : Convert.ToHexString(receipt.Hash), error);
+            receipt == null ? null : Convert.ToHexString(receipt.Hash), error, note ?? item.KeepReason);
         lock (logLock)
         {
             report.WriteLine(JsonSerializer.Serialize(line));
@@ -300,6 +340,9 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 hash.AppendData(buffer, 0, read);
                 onBlock?.Invoke(buffer, read, length);
             }
+            if (expected > 0 && length == 0)
+                throw new EmptySourceException("Źródło zwróciło pusty plik. Oryginał może być tylko w iCloud albo iPhone nie przygotował zgodnej wersji. " +
+                    "W ustawieniach Zdjęć na iPhonie wybierz „Zachowaj oryginały” przy przenoszeniu na Maca lub PC, podłącz telefon ponownie i odśwież listę.");
             if ((expected >= 0 && length != expected) || (expected < 0 && onBlock != null && length == 0))
                 throw new IOException($"Rozmiar danych nie zgadza się z listą. Odczytano {Format.Bytes(length)}.");
             return hash.GetHashAndReset();

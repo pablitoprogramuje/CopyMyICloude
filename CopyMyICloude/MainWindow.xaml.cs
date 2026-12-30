@@ -170,7 +170,7 @@ public partial class MainWindow : Window
             if (kind is SourceKind.Photos or SourceKind.Drive) Watch(path);
             await Task.Run(() =>
             {
-                source = kind == SourceKind.Usb ? Phone.Connect() : new FolderSource(path);
+                source = kind == SourceKind.Usb ? Phone.Connect() : new FolderSource(path, kind == SourceKind.Photos);
                 if (source is Phone phone)
                 {
                     var reading = phone.TrySpace();
@@ -185,6 +185,7 @@ public partial class MainWindow : Window
             all.AddRange(list);
             scannedBytes = all.Sum(x => Math.Max(x.Size, 0));
             DrawFolder(0);
+            UpdateDeletion();
             foreach (var item in all) item.PropertyChanged += SelectionChanged;
             ApplyFilter();
             ScanLabel.Text = "Odśwież";
@@ -298,14 +299,17 @@ public partial class MainWindow : Window
         When.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         if (!enabled) When.SelectedIndex = 0;
         Safety.Foreground = enabled ? Brushes.Firebrick : (Brush)FindResource("Hint");
-        Safety.Text = enabled ? "Uwaga! Usunięcie może objąć iCloud i wszystkie połączone urządzenia." :
+        int kept = all.Count(x => x.KeepReason != null);
+        Safety.Text = enabled ? "Uwaga! Usunięcie może objąć iCloud i wszystkie połączone urządzenia." +
+                (kept > 0 ? $" Pliki bez pełnego oryginału w Windows ({kept:N0}) pozostaną w iCloud." : "") :
             "Oryginały pozostaną na miejscu. Każdą kopię sprawdzimy sumą SHA-256.";
     }
 
-    bool Confirm(bool now, int number, string destination) => MessageBox.Show(this,
+    bool Confirm(bool now, int number, int kept, string destination) => MessageBox.Show(this,
         (now ? "Po sprawdzeniu każdego pliku lub zestawu jego źródło zostanie usunięte. Zatrzymanie nie cofnie wcześniejszych usunięć." :
           "Wszystkie kopie sprawdzono. Usunąć teraz zaznaczone pliki źródłowe?") +
-        $"\n\nLiczba plików ze wszystkich filtrów: {number:N0}\nŹródło: {source?.Root ?? "iPhone przez USB"}\nArchiwum: {destination}\n\n" +
+        $"\n\nDo usunięcia, ze wszystkich filtrów: {number:N0}\n" +
+            (kept > 0 ? $"Pozostaną w iCloud, bo Windows nie ma pełnego oryginału: {kept:N0}\n" : "") + $"Źródło: {source?.Root ?? "iPhone przez USB"}\nArchiwum: {destination}\n\n" +
             "Dotyczy również istniejących, identycznych kopii. Usunięcia mogą objąć iCloud i pozostałe urządzenia. Po przekroczeniu limitu iCloud odzyskanie zdjęć może być niemożliwe. Windows może nie udostępniać wszystkich wersji zdjęć. Zachowaj drugą kopię cennych plików.",
         "Potwierdź usuwanie ze źródła", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
 
@@ -335,7 +339,14 @@ public partial class MainWindow : Window
             }
             try { Transfer.CheckGroups(all, items); }
             catch (Exception ex) { Notice(ex.Message); return; }
-            if (mode == Cleanup.Immediately && !Confirm(true, items.Length, dest)) return;
+            if (Transfer.Removable(items) == 0)
+            {
+                Notice("Żadnego z zaznaczonych plików nie można bezpiecznie usunąć, bo Windows nie udostępnia ich pełnych oryginałów. Wyłącz usuwanie, aby wykonać samą kopię.\n\n" +
+                    items.FirstOrDefault(x => x.KeepReason != null)?.KeepReason);
+                return;
+            }
+            int safe = Transfer.Removable(items);
+            if (mode == Cleanup.Immediately && !Confirm(true, safe, items.Length - safe, dest)) return;
         }
         var task = job = new Transfer(source, dest, items, LogDir, kind is SourceKind.Photos or SourceKind.Drive ? 4 : 2, mode, all);
         Begin();
@@ -349,7 +360,8 @@ public partial class MainWindow : Window
             Tick();
             if (mode == Cleanup.AtEnd && task.Errors == 0 && stale)
                 Notice("Lista w iCloud zmieniła się podczas kopiowania. Kopie pozostają w archiwum. Odśwież listę przed usuwaniem.");
-            else if (mode == Cleanup.AtEnd && task.Errors == 0 && Confirm(false, items.Length, dest))
+            else if (mode == Cleanup.AtEnd && task.Errors == 0 && Transfer.Removable(items) is > 0 and var ready &&
+                Confirm(false, ready, items.Length - ready, dest))
             {
                 clock.Restart();
                 samples.Clear();
@@ -357,9 +369,13 @@ public partial class MainWindow : Window
             }
             Tick();
             int success = task.Completed - task.Errors;
-            Status.Text = $"Nowe: {success - task.Skipped:N0}   •   Identyczne: {task.Skipped:N0}   •   Błędy: {task.Errors:N0}   •   Usunięte: {task.Removed:N0}";
+            Status.Text = $"Nowe: {success - task.Skipped:N0}   •   Identyczne: {task.Skipped:N0}   •   Błędy: {task.Errors:N0}   •   Usunięte: {task.Removed:N0}" +
+                (task.Guarded > 0 ? $"   •   Zachowane w iCloud: {task.Guarded:N0}" : "");
+            int other = items.Count(x => x.OriginalSize.Length > 0 && x.State is Result.Copied or Result.Existing);
+            if (other > 0) Status.Text += $"   •   Kopie w innej wersji: {other:N0}";
             if (task.Errors + task.Kept > 0)
-                Notice($"Błędy kopiowania: {task.Errors}. Usunięto ze źródła: {task.Removed}. Sprawdź raport.\n\n" +
+                Notice($"Błędy kopiowania: {task.Errors}. Usunięto ze źródła: {task.Removed}. Sprawdź raport." +
+                    (task.EmptyReads > 0 ? $" Puste odczyty: {task.EmptyReads}." : "") + "\n\n" +
                     items.FirstOrDefault(x => x.State is Result.Kept or Result.Failed)?.Detail);
             try { Directory.CreateDirectory(Settings); File.WriteAllText(Path.Combine(Settings, "cel.txt"), dest); } catch (IOException) { }
         }
@@ -370,6 +386,9 @@ public partial class MainWindow : Window
             batching = true;
             foreach (var item in items.Where(i => i.State == Result.Removed)) item.Chosen = false;
             batching = false;
+            // Rozmiar mógł się zmienić po pobraniu z iCloud.
+            selectedBytes = all.Where(x => x.Chosen).Sum(x => Math.Max(x.Size, 0));
+            scannedBytes = all.Sum(x => Math.Max(x.Size, 0));
             Delete.IsChecked = false;
             UpdateDeletion();
             deletedSinceScan += task.RemovedBytes;
@@ -433,7 +452,7 @@ public partial class MainWindow : Window
             if (kind == SourceKind.Usb) DrawPhone(job.DeviceSpace ?? lastPhone, deletedSinceScan + job.RemovedBytes);
             else DrawFolder(job.RemovedBytes);
         }
-        int done = job.Cleaning ? job.Removed : job.Completed;
+        int done = job.Cleaning ? job.Removed + job.Guarded : job.Completed;
         long processed = job.Processed;
         double fraction = job.Cleaning || job.UnknownSizes || job.Total == 0 ? done / (double)job.Count : (double)processed / job.Total;
         double progress = Math.Clamp(fraction * 100, 0, done == job.Count ? 100 : 99.9);
@@ -480,7 +499,7 @@ public partial class MainWindow : Window
 
     void HelpClick(object sender, RoutedEventArgs e) => MessageBox.Show(this,
         "1. USB — zainstaluj Urządzenia Apple, podłącz i odblokuj telefon. Stuknij „Zaufaj”. Przy optymalizacji miejsca w telefonie wybierz iCloud lub pobierz oryginały.\n\n" +
-            "2. iCloud — włącz Zdjęcia lub Drive w iCloud dla Windows i poczekaj na synchronizację. Program odczyta folder po wybraniu źródła. Pasek pokazuje rozmiar plików z listy. Zużycie całego konta sprawdzisz przez „Miejsce w iCloud”.\n\n" +
+            "2. iCloud — włącz Zdjęcia lub Drive w iCloud dla Windows i poczekaj na synchronizację. Program odczyta folder po wybraniu źródła. Pasek pokazuje rozmiar plików w Windows, a opis pod nim rozmiar oryginałów w iCloud. Pliki oznaczone na pomarańczowo nie są pełnymi oryginałami i pozostaną w iCloud. Zużycie całego konta sprawdzisz przez „Miejsce w iCloud”.\n\n" +
         "3. Wybierz archiwum poza synchronizacją, np. D:\\Archiwum lub \\\\NAS\\Zdjęcia. Zacznij od 10 plików bez usuwania. Otwórz kilka kopii.\n\n" +
         "4. Aby wznowić, odczytaj listę i wybierz ten sam cel. Zgodne kopie zostaną pominięte po porównaniu. Różne wersje dostaną osobne nazwy.\n\n" +
         "5. Zaznaczenie wszystkich widocznych dodaje je do bieżącego wyboru. Wybór pierwszych 10, 100 lub 1000 zastępuje zaznaczenie. Skrót Ctrl+A działa na liście.",
