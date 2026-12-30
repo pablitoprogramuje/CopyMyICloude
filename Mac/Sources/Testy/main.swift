@@ -220,7 +220,7 @@ do {
     try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
     check(fails { _ = try FolderSource(library).scan(Control()) { _ in } }, "biblioteka Zdjęć nie jest zwykłym folderem")
     try Data("zmiana".utf8).write(to: folder.appendingPathComponent("pod/plik.txt"))
-    check(fails { try task.clean() } && FileManager.default.fileExists(atPath: folder.appendingPathComponent("pod/plik.txt").path), "zmieniony plik źródłowy zostaje")
+    check(fails { try again.clean() } && FileManager.default.fileExists(atPath: folder.appendingPathComponent("pod/plik.txt").path), "zmieniony plik źródłowy zostaje")
 }
 try FileManager.default.removeItem(at: base)
 print("Zakończono pomyślnie. Liczba prób: \(number).")
