@@ -20,7 +20,7 @@ Skrypt kompiluje program, uruchamia testy i tworzy `Mac/wynik/CopyMyICloude.app`
 | --- | --- |
 | Zdjęcia i iCloud | Czyta bibliotekę Zdjęć przez PhotoKit. Pobiera z iCloud oryginały, filmy Live Photo, RAW, a przy edycji także wersję po zmianach i jej opis. Nie potrzebuje porównywania z gorszą kopią, które jest w Windows. |
 | iPhone przez USB | Czyta pliki przez ImageCaptureCore w trybie oryginałów. iPhone z włączonymi Zdjęciami w iCloud może odmówić usuwania przez kabel. |
-| Folder lub iCloud Drive | Kopiuje wskazany folder. Usunięte pliki trafiają do Kosza. |
+| Folder lub iCloud Drive | Kopiuje wskazany folder. Usunięte pliki trafiają do Kosza. Pakiety macOS, np. biblioteki Zdjęć i niektóre dokumenty Pages, są pomijane. |
 
 - W Zdjęciach trzeba włączyć **Zdjęcia w iCloud** i poczekać na synchronizację listy. Optymalizacja miejsca na Macu nie przeszkadza.
 - Zdjęcia zapisywane są w folderach `rok-miesiąc`. Wersja po edycji ma dopisek `(edycja)`. Ten układ różni się od kopii z Windows, więc wybierz na NAS osobny folder.

@@ -14,7 +14,11 @@ public final class FolderSource: Source {
     public func scan(_ control: Control, progress: @escaping (String) -> Void) throws -> [Item] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
         var failure: Error?
-        guard let list = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, error in
+        guard !folder.pathComponents.contains(where: { $0.lowercased().hasSuffix(".photoslibrary") }) else {
+            throw Failure("Bibliotekę Zdjęć obsługuje źródło „Zdjęcia i iCloud”.")
+        }
+        // Pakiety, np. biblioteka Zdjęć, są całością. Usunięcie ich części zniszczyłoby zawartość.
+        guard let list = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsPackageDescendants], errorHandler: { _, error in
             failure = error
             return false
         }) else { throw Failure("Nie można odczytać folderu.") }
@@ -52,14 +56,27 @@ public final class FolderSource: Source {
     }
 
     public func confirm(_ item: Item, hashes: [String: Data], _ control: Control) throws {
+        try current(item)
         guard try Paths.hash(folder.appendingPathComponent(item.id), control) == hashes[item.id] else {
             throw Failure("Źródło zmieniło się po zapisie kopii.")
+        }
+    }
+
+    /// Lokalna kopia z iCloud Drive może być starsza niż plik w chmurze.
+    private func current(_ item: Item) throws {
+        var url = folder.appendingPathComponent(item.id)
+        url.removeAllCachedResourceValues()
+        let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
+        if values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus != .current {
+            throw Failure("Plik w iCloud Drive nie ma najnowszej wersji na tym Macu. Pobierz go w Finderze i odczytaj listę ponownie.")
         }
     }
 
     public func remove(_ items: [Item], _ control: Control) throws -> Set<String> {
         var gone: Set<String> = []
         for item in items {
+            try control.checkpoint()
+            try current(item)
             try FileManager.default.trashItem(at: folder.appendingPathComponent(item.id), resultingItemURL: nil)
             gone.insert(item.id)
         }

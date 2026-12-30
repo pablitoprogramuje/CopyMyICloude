@@ -141,6 +141,11 @@ final class PhotosSource: Source {
     }
 
     func remove(_ items: [Item], _ control: Control) throws -> Set<String> {
+        // Wcześniej sprawdzone zdjęcie mogło zostać w międzyczasie zmienione, a kontrola całej partii trwa długo.
+        for item in items {
+            try control.checkpoint()
+            try autoreleasepool { try confirm(item, hashes: [:], control) }
+        }
         let identifiers = items.map(\.id)
         let options = PHFetchOptions()
         options.includeAllBurstAssets = true

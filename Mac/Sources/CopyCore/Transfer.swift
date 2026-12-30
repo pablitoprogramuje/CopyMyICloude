@@ -12,6 +12,7 @@ public struct Snapshot: Sendable {
     public var current = ""
     public var states: [String: CopyState] = [:]
     public var details: [String: String] = [:]
+    public init() {}
 }
 
 public struct Receipt: Sendable {
@@ -37,6 +38,8 @@ public final class Transfer: @unchecked Sendable {
     private var receipts: [String: [Receipt]] = [:]
     private var next = 0
     private var fatal: Error?
+    private var archive: URL?
+    private var stamps: [String: Stamp] = [:]
     private var log: FileHandle?
     private var finished = false
 
@@ -56,10 +59,20 @@ public final class Transfer: @unchecked Sendable {
         return try body()
     }
 
+    /// Cechy pliku z chwili sprawdzenia sumy. Zmiana którejkolwiek unieważnia kontrolę.
+    private struct Stamp: Equatable { let number: UInt64, size: UInt64, modified: Date?, created: Date? }
+    private func stamp(_ file: URL) throws -> Stamp {
+        let values = try FileManager.default.attributesOfItem(atPath: file.path)
+        guard values[.type] as? FileAttributeType == .typeRegular else { throw Failure("Kopia nie jest zwykłym plikiem.") }
+        return Stamp(number: (values[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0, size: (values[.size] as? NSNumber)?.uint64Value ?? 0,
+                     modified: values[.modificationDate] as? Date, created: values[.creationDate] as? Date)
+    }
+
     // MARK: Kopiowanie
 
     public func copy() throws {
         let root = try Paths.prepare(source: source.root, destination: destination)
+        locked { archive = root }
         if let free = Paths.free(root) {
             let needed = items.reduce(Int64(0)) { sum, item in
                 sum + item.parts.reduce(0) { $0 + (FileManager.default.fileExists(atPath: target(root, item, $1).path) ? 0 : max($1.size, 0)) }
@@ -131,6 +144,28 @@ public final class Transfer: @unchecked Sendable {
         try Paths.contained(folder, root)
         locked { status.current = part.name }
 
+        // Zgodną kopię rozpoznajemy bez ponownego zapisu, także na pełnym dysku.
+        if let size = (try? files.attributesOfItem(atPath: wanted.path))?[.size] as? NSNumber, part.size < 0 || size.int64Value == part.size {
+            var sum = SHA256()
+            var count: Int64 = 0
+            func undo() { locked { status.processed -= count } }
+            do {
+                try source.read(item, part, control) { [self] data in
+                    try control.checkpoint()
+                    sum.update(data: data)
+                    count += Int64(data.count)
+                    locked { status.processed += Int64(data.count) }
+                }
+                let digest = Data(sum.finalize())
+                if count > 0, !source.exactSizes || part.size < 0 || count == part.size {
+                    for file in [wanted, variant(wanted, digest)] where files.fileExists(atPath: file.path) {
+                        if try matches(file, count, digest) { return Receipt(part: part, file: file, hash: digest, size: count, existing: true) }
+                    }
+                }
+            } catch { undo(); throw error }
+            undo()
+        }
+
         let temp = folder.appendingPathComponent(".cmic-\(UUID().uuidString).partial")
         guard files.createFile(atPath: temp.path, contents: nil) else { throw Failure("Nie można zapisać w folderze docelowym.") }
         var owned = true
@@ -158,9 +193,7 @@ public final class Transfer: @unchecked Sendable {
         guard try Paths.hash(temp, control) == digest else { throw Failure("Kopia ma inną sumę SHA-256.") }
 
         // Zajęta nazwa: zgodną kopię zostawiamy, a inną treść zapisujemy z fragmentem sumy.
-        let stem = wanted.deletingPathExtension().lastPathComponent, ending = wanted.pathExtension
-        let other = folder.appendingPathComponent("\(stem) (\(digest.hex.prefix(12)))" + (ending.isEmpty ? "" : "." + ending))
-        for file in [wanted, other] {
+        for file in [wanted, variant(wanted, digest)] {
             let placed = try placing.withLock { () throws -> Bool in
                 try Paths.contained(folder, root)
                 if (try? files.attributesOfItem(atPath: file.path)) != nil { return false }
@@ -172,6 +205,11 @@ public final class Transfer: @unchecked Sendable {
             if try matches(file, count, digest) { return Receipt(part: part, file: file, hash: digest, size: count, existing: true) }
         }
         throw Failure("Obie nazwy są zajęte przez różne pliki. Wybierz inny folder.")
+    }
+
+    private func variant(_ file: URL, _ digest: Data) -> URL {
+        let stem = file.deletingPathExtension().lastPathComponent, ending = file.pathExtension
+        return file.deletingLastPathComponent().appendingPathComponent("\(stem) (\(digest.hex.prefix(12)))" + (ending.isEmpty ? "" : "." + ending))
     }
 
     private func matches(_ file: URL, _ size: Int64, _ hash: Data) throws -> Bool {
@@ -228,24 +266,48 @@ public final class Transfer: @unchecked Sendable {
     private func check(_ item: Item) throws {
         let copies = receipts(for: item.id)
         for copy in copies {
-            guard try matches(copy.file, copy.size, copy.hash) else { throw Failure("Plik w archiwum zmienił się.") }
+            try place(copy)
+            let before = try stamp(copy.file)
+            guard try matches(copy.file, copy.size, copy.hash), try stamp(copy.file) == before else {
+                throw Failure("Plik w archiwum zmienił się.")
+            }
+            locked { stamps[copy.file.path] = before }
         }
         try source.confirm(item, hashes: Dictionary(copies.map { ($0.part.id, $0.hash) }, uniquingKeysWith: { one, _ in one }), control)
     }
 
+    /// Folder archiwum mógł zostać podmieniony na łącze do źródła. Wtedy porównywalibyśmy oryginał z nim samym.
+    private func place(_ copy: Receipt) throws {
+        guard let archive = locked({ archive }) else { throw Failure("Nieznany folder archiwum.") }
+        let folder = copy.file.deletingLastPathComponent()
+        try Paths.contained(folder, archive)
+        try Paths.separate(source.root, folder)
+    }
+
     private func remove(_ group: [Item]) throws {
-        try control.checkpoint()
-        // Archiwum mogło zniknąć podczas długiej kontroli, np. po odłączeniu NAS.
+        // Przy wspólnym usuwaniu od kontroli pierwszej kopii mogły minąć godziny.
         for item in group {
-            for copy in receipts(for: item.id) where !FileManager.default.fileExists(atPath: copy.file.path) {
-                throw Failure("Archiwum jest niedostępne. Niczego więcej nie usunięto.")
+            for copy in receipts(for: item.id) {
+                try control.checkpoint()
+                try place(copy)
+                guard let checked = locked({ stamps[copy.file.path] }), try stamp(copy.file) == checked else {
+                    throw Failure("Kopia \(copy.part.name) zmieniła się po sprawdzeniu. Niczego więcej nie usunięto.")
+                }
             }
         }
+        try control.checkpoint()
         let gone = try source.remove(group, control)
+        // Najpierw pełne rozliczenie, aby błąd zapisu raportu nie ukrył wykonanych usunięć.
+        locked {
+            for item in group where gone.contains(item.id) {
+                status.states[item.id] = .removed
+                status.removed += 1
+                status.removedBytes += item.size
+            }
+        }
         var left = 0
         for item in group {
             if gone.contains(item.id) {
-                locked { status.states[item.id] = .removed; status.removed += 1; status.removedBytes += item.size }
                 for copy in receipts(for: item.id) { try write(item, .removed, copy) }
             } else {
                 left += 1

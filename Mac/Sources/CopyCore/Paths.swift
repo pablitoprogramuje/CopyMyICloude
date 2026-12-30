@@ -14,8 +14,10 @@ public enum Paths {
         return result.isEmpty ? "plik" : result
     }
 
-    public static func inside(_ path: URL, _ root: URL) -> Bool {
-        let one = path.pathComponents.map { $0.lowercased() }, two = root.pathComponents.map { $0.lowercased() }
+    /// Domyślnie bez rozróżniania wielkości liter, co zaostrza kontrolę rozłączności folderów.
+    public static func inside(_ path: URL, _ root: URL, exact: Bool = false) -> Bool {
+        let one = path.pathComponents.map { exact ? $0 : $0.lowercased() }
+        let two = root.pathComponents.map { exact ? $0 : $0.lowercased() }
         return one.count >= two.count && Array(one.prefix(two.count)) == two
     }
 
@@ -31,7 +33,15 @@ public enum Paths {
     }
 
     static func contained(_ folder: URL, _ root: URL) throws {
-        guard inside(resolved(folder), root) else { throw Failure("Folder docelowy zawiera łącze poza archiwum.") }
+        guard inside(resolved(folder), root, exact: true) else { throw Failure("Folder docelowy zawiera łącze poza archiwum.") }
+    }
+
+    static func separate(_ source: URL?, _ target: URL) throws {
+        guard let source else { return }
+        let from = resolved(source), to = resolved(target)
+        if inside(to, from) || inside(from, to) {
+            throw Failure("Źródło i archiwum muszą być rozłączne. Wybierz inny folder.")
+        }
     }
 
     /// Kontroluje i tworzy folder docelowy.
@@ -51,12 +61,7 @@ public enum Paths {
         if parts.count > 2, parts[1] == "Volumes", !FileManager.default.fileExists(atPath: "/Volumes/" + parts[2]) {
             throw Failure("Dysk „\(parts[2])” nie jest podłączony.")
         }
-        if let source {
-            let from = resolved(source)
-            if inside(target, from) || inside(from, target) {
-                throw Failure("Źródło i archiwum muszą być rozłączne. Wybierz inny folder.")
-            }
-        }
+        try separate(source, target)
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         return target
     }

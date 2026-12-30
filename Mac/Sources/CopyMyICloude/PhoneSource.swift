@@ -17,6 +17,7 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
     private var files: [String: ICCameraFile] = [:]
     private var ready = false
     private var lost = false
+    private var restricted = false
     private var problem: String?
 
     private func locked<T>(_ body: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try body() }
@@ -62,8 +63,10 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
                      size: Int64(file.fileSize), modified: file.fileModificationDate ?? file.modificationDate)
             }
             let first = group.first { !$0.name!.uppercased().hasSuffix(".AAE") } ?? group[0]
+            let burst = group.compactMap(\.burstUUID).first { !$0.isEmpty }
             return Item(id: family, folder: first.parentFolder?.name ?? "iPhone", name: first.name!,
                         date: first.fileCreationDate ?? first.creationDate, parts: parts,
+                        family: burst.map { "seria|" + $0 },
                         keep: parts.contains { $0.size <= 0 } ? "Pusty plik lub nieznany rozmiar." : nil)
         }
     }
@@ -85,6 +88,12 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
         }
     }
 
+    private func connected() throws {
+        let (gone, closed) = locked { (lost, restricted) }
+        if gone { throw SourceLost("Utracono połączenie z iPhone’em. Podłącz go i wznów do tego samego folderu.") }
+        if closed { throw SourceLost("iPhone jest zablokowany. Odblokuj go, odczytaj listę i wznów do tego samego folderu.") }
+    }
+
     private final class Box<T>: @unchecked Sendable {
         private let lock = NSLock()
         private var stored: T?
@@ -96,7 +105,7 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
         var offset: Int64 = 0
         while offset < part.size {
             try control.checkpoint()
-            if locked({ lost }) { throw SourceLost("Utracono połączenie z iPhone’em. Podłącz go i wznów do tego samego folderu.") }
+            try connected()
             let count = min(Self.block, part.size - offset), start = offset
             let answer = Box<Result<Data, Error>>(), done = DispatchSemaphore(value: 0)
             DispatchQueue.main.async {
@@ -109,7 +118,7 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
             var waited = 0
             while done.wait(timeout: .now() + 0.5) == .timedOut {
                 if control.cancelled { throw CancellationError() }
-                if locked({ lost }) { throw SourceLost("Utracono połączenie z iPhone’em. Podłącz go i wznów do tego samego folderu.") }
+                try connected()
                 waited += 1
                 if waited > 240 { throw Failure("iPhone nie odpowiada od 2 minut.") }
             }
@@ -131,6 +140,8 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
         guard let device = locked({ device }) else { throw SourceLost("Utracono połączenie z iPhone’em.") }
         var gone: Set<String> = []
         for item in items {
+            try control.checkpoint()
+            try connected()
             let group = locked { item.parts.compactMap { files[$0.id] } }
             guard group.count == item.parts.count else { continue }
             let answer = Box<Int>(), problem = Box<Error>(), done = DispatchSemaphore(value: 0)
@@ -166,8 +177,8 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
     }
     func device(_ device: ICDevice, didCloseSessionWithError error: Error?) { locked { lost = true } }
     func deviceDidBecomeReady(withCompleteContentCatalog device: ICCameraDevice) { locked { ready = true } }
-    func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) {}
-    func cameraDeviceDidEnableAccessRestriction(_ device: ICDevice) {}
+    func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) { locked { restricted = false } }
+    func cameraDeviceDidEnableAccessRestriction(_ device: ICDevice) { locked { restricted = true } }
     func cameraDeviceDidChangeCapability(_ camera: ICCameraDevice) {}
     func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {}
     func cameraDevice(_ camera: ICCameraDevice, didRemove items: [ICCameraItem]) {}

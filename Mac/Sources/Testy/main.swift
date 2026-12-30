@@ -26,6 +26,7 @@ final class Simulated: Source, @unchecked Sendable {
     var changed: String?
     var removed: [[String]] = []
     var onRead: (() -> Void)?
+    var onConfirm: ((String) -> Void)?
     func scan(_ control: Control, progress: @escaping (String) -> Void) throws -> [Item] { [] }
     func read(_ item: Item, _ part: Part, _ control: Control, consume: @escaping (Data) throws -> Void) throws {
         onRead?()
@@ -36,6 +37,7 @@ final class Simulated: Source, @unchecked Sendable {
         if !short.contains(part.id) { try consume(bytes.suffix(from: bytes.count / 2)) }
     }
     func confirm(_ item: Item, hashes: [String: Data], _ control: Control) throws {
+        onConfirm?(item.id)
         if item.id == changed { throw Failure("zmiana") }
     }
     func remove(_ items: [Item], _ control: Control) throws -> Set<String> {
@@ -121,6 +123,22 @@ do {
     check(shorter.snapshot.errors == 1 && files("krótki") == ["2026-05"], "niepełny odczyt nie tworzy kopii")
 }
 do {
+    let source = Simulated()
+    source.batchRemoval = true
+    let items = ["a", "b"].map { item(source, $0, [$0 + ".jpg"]) }
+    let task = job(source, items, "podmiana")
+    try task.copy()
+    source.onConfirm = { if $0 == "b" { try? Data(count: 3000).write(to: task.receipts(for: "a")[0].file) } }
+    check(fails { try task.clean() } && source.removed.isEmpty, "zmiana sprawdzonej kopii w trakcie kontroli partii")
+    let control = Control(), stopping = Simulated()
+    stopping.batchRemoval = true
+    let more = ["a", "b"].map { item(stopping, $0, [$0 + ".jpg"]) }
+    let next = job(stopping, more, "stop usuwania", control: control)
+    try next.copy()
+    stopping.onConfirm = { if $0 == "b" { control.cancel() } }
+    check(fails { try next.clean() } && stopping.removed.isEmpty, "zatrzymanie przed wysłaniem żądania usunięcia")
+}
+do {
     let source = Simulated(), control = Control()
     let items = ["a", "b"].map { item(source, $0, [$0 + ".jpg"]) }
     source.onRead = { control.cancel() }
@@ -163,6 +181,13 @@ do {
     let task = job(source, list, "z folderu")
     try task.copy()
     check(list.count == 1 && files("z folderu").contains("pod/plik.txt"), "kopiowanie folderu z zachowaniem struktury")
+    let copied = base.appendingPathComponent("z folderu/pod")
+    try FileManager.default.removeItem(at: copied)
+    try FileManager.default.createSymbolicLink(at: copied, withDestinationURL: folder.appendingPathComponent("pod"))
+    check(fails { try task.clean() } && FileManager.default.fileExists(atPath: folder.appendingPathComponent("pod/plik.txt").path), "archiwum podmienione na łącze do źródła")
+    let library = folder.appendingPathComponent("Test.photoslibrary")
+    try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+    check(fails { _ = try FolderSource(library).scan(Control()) { _ in } }, "biblioteka Zdjęć nie jest zwykłym folderem")
     try Data("zmiana".utf8).write(to: folder.appendingPathComponent("pod/plik.txt"))
     check(fails { try task.clean() } && FileManager.default.fileExists(atPath: folder.appendingPathComponent("pod/plik.txt").path), "zmieniony plik źródłowy zostaje")
 }
