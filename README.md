@@ -19,7 +19,7 @@ Aplikacja dla Windows 11 x64 do archiwizowania zdjęć, filmów i plików z iPho
 
 | Źródło | Przygotowanie | Zakres |
 | --- | --- | --- |
-| iPhone przez USB | Zainstaluj Urządzenia Apple, użyj kabla do transmisji danych, odblokuj iPhone’a i stuknij **Zaufaj**. Podłącz jeden telefon. | Pliki udostępnione przez Windows Portable Devices, głównie zdjęcia i filmy. Przy optymalizacji miejsca [pobierz oryginały](https://support.apple.com/pl-pl/120267) albo użyj iCloud. |
+| iPhone przez USB | Zainstaluj Urządzenia Apple, użyj kabla do transmisji danych, odblokuj iPhone’a i stuknij **Zaufaj**. Podłącz jeden telefon. Wcześniej [włącz zachowywanie oryginałów](#ustawienie-iphonea-przed-kopiowaniem). | Pliki udostępnione przez Windows Portable Devices, głównie zdjęcia i filmy. Przy optymalizacji miejsca [pobierz oryginały](https://support.apple.com/pl-pl/120267) albo użyj iCloud. |
 | Zdjęcia w iCloud | Zaloguj się w iCloud dla Windows, włącz Zdjęcia i zaczekaj na synchronizację listy. W razie potrzeby użyj **Wskaż**. | [Zdjęcia i filmy udostępniane w Eksploratorze](https://support.apple.com/pl-pl/guide/icloud-windows/icw2ed20ffd1/icloud). |
 | iCloud Drive | [Włącz iCloud Drive](https://support.apple.com/pl-pl/guide/icloud-windows/icw0144825a5/icloud). Wskaż lokalizację, jeśli została zmieniona. | Pliki i podfoldery dostępne przez klienta Apple. |
 | Folder na dysku | Wskaż dowolny zwykły katalog z danymi. | Lokalne próby działania oraz porządkowanie wcześniej pobranych plików. |
@@ -31,6 +31,16 @@ Program pracuje na dokładnie tych plikach, które udostępnia Windows. Nie uzys
 Każde źródło ma własną listę, folder docelowy i zadanie. Podczas kopiowania z iCloud wybierz po lewej **iPhone przez USB** i uruchom kolejne. Postęp zadań w tle widać przy nazwach źródeł. Pauza i zatrzymanie dotyczą widocznego źródła. W jednym źródle działa jedno zadanie naraz. Zadania dzielą przepustowość dysku i sieci.
 
 ## Pamięć źródła
+
+### Ustawienie iPhone’a przed kopiowaniem
+
+1. Na iPhonie otwórz **Ustawienia → Aplikacje → Zdjęcia**, a w starszych wersjach iOS **Ustawienia → Zdjęcia**.
+2. W części **Przenieś na Maca lub PC** wybierz **Zachowaj oryginały**.
+3. Odłącz i ponownie podłącz telefon, odblokuj go i kliknij **Odśwież**. Zdjęcia zapisane jako HEIC powinny mieć na liście typ HEIC, a nie JPG.
+
+Przy ustawieniu **Automatycznie** telefon konwertuje zdjęcia i filmy w trakcie przesyłania. Może wtedy przekazać puste pliki, które aplikacja oznacza jako błąd i pozostawia w telefonie.
+
+### Miejsce w telefonie
 
 Po wybraniu **iPhone przez USB** aplikacja odczytuje zajęte i wolne miejsce z urządzenia przez Windows Portable Devices. Przycisk **Odśwież pamięć** powtarza pomiar bez ponownego skanowania zdjęć. W trakcie usuwania aplikacja ponawia odczyt na granicy kolejnych operacji, najwyżej raz na pięć sekund, oraz na końcu. Telefon może zgłaszać zmianę z opóźnieniem. Licznik usuniętych plików pokazuje sumę rozmiarów pozycji, dla których urządzenie zgłosiło powodzenie.
 
@@ -81,7 +91,7 @@ Komunikat o pustym pliku oznacza, że telefon podał rozmiar, ale nie przekazał
 | Po całym zadaniu | Po skopiowaniu i sprawdzeniu wszystkich wybranych pozycji. To zalecany tryb. | Pliki z błędem i ich zestawy pozostają w źródle. Okno potwierdzenia podaje ich liczbę, a usunąć można tylko sprawdzone kopie. Pierwszy błąd w trakcie usuwania zatrzymuje dalsze usuwanie. |
 | Po każdym pliku lub zestawie | Przed rozpoczęciem zadania. Program czeka na skopiowanie widocznych plików o tej samej nazwie bazowej w danym katalogu. | Wcześniejsze usunięcia pozostają w mocy. Program może kontynuować kopiowanie, a dalsze usuwanie jest zablokowane. |
 
-Oba tryby obejmują również istniejące kopie o identycznej treści. Przed usunięciem program ponownie weryfikuje źródło i kopię. Puste pliki, nieznane rozmiary i brak wybranych elementów powiązanego zestawu blokują usuwanie. Parowanie na podstawie nazwy jest przybliżeniem. Urządzenie może odmówić usunięcia. Sprawdź wynik synchronizacji w aplikacji Apple. Program nie opróżnia folderu „Ostatnio usunięte”.
+Oba tryby obejmują również istniejące kopie o identycznej treści. Przed usunięciem program ponownie weryfikuje źródło i kopię. Puste pliki, nieznane rozmiary i brak wybranych elementów powiązanego zestawu blokują usuwanie. Parowanie na podstawie nazwy jest przybliżeniem. Urządzenie może odmówić usunięcia. Sprawdź wynik synchronizacji w aplikacji Apple. Program nie opróżnia albumu „Ostatnio usunięte”. Usunięte zdjęcia mogą zajmować w nim miejsce w telefonie do 30 dni. Opróżnij go dopiero po sprawdzeniu kopii, bo tej operacji nie można cofnąć.
 
 ## Prywatność i raporty
 

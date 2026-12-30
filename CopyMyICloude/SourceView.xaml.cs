@@ -124,7 +124,7 @@ public partial class SourceView : UserControl
         };
         EmptyHelp.Text = kind switch
         {
-            SourceKind.Usb => "Użyj kabla do transmisji danych. Gdy na telefonie pojawi się pytanie o zaufanie, wybierz „Zaufaj”.",
+            SourceKind.Usb => "Użyj kabla do transmisji danych i wybierz „Zaufaj”, gdy telefon o to zapyta. W ustawieniach Zdjęć na iPhonie, w części „Przenieś na Maca lub PC”, wybierz „Zachowaj oryginały”.",
             SourceKind.Folder => "Możesz najpierw sprawdzić kopiowanie na kilku lokalnych plikach. Struktura katalogów zostanie zachowana.",
             _ => "Zaloguj się w aplikacji iCloud dla Windows i włącz synchronizację. Jeśli folder nie został wykryty, wskaż go ręcznie."
         };
@@ -553,11 +553,12 @@ public partial class SourceView : UserControl
     void AboutClick(object sender, RoutedEventArgs e) => new AboutWindow { Owner = shell }.ShowDialog();
 
     void HelpClick(object sender, RoutedEventArgs e) => MessageBox.Show(shell,
-        "1. USB — zainstaluj Urządzenia Apple, podłącz i odblokuj telefon. Stuknij „Zaufaj”. Przy optymalizacji miejsca w telefonie wybierz iCloud lub pobierz oryginały.\n\n" +
+        "1. USB — na iPhonie otwórz Ustawienia → Aplikacje → Zdjęcia i w części „Przenieś na Maca lub PC” wybierz „Zachowaj oryginały”. Przy ustawieniu „Automatycznie” telefon konwertuje zdjęcia i może przekazać puste pliki. Zainstaluj Urządzenia Apple, podłącz i odblokuj telefon. Stuknij „Zaufaj”. Przy optymalizacji miejsca w telefonie wybierz iCloud lub pobierz oryginały.\n\n" +
             "2. iCloud — włącz Zdjęcia lub Drive w iCloud dla Windows i poczekaj na synchronizację. Program odczyta folder po wybraniu źródła. Pasek pokazuje rozmiar plików w Windows, a opis pod nim rozmiar oryginałów w iCloud. Pliki oznaczone na pomarańczowo nie są pełnymi oryginałami. O ich usunięcie aplikacja zapyta osobno po skopiowaniu. Zużycie całego konta sprawdzisz przez „Miejsce w iCloud”.\n\n" +
         "3. Wybierz archiwum poza synchronizacją, np. D:\\Archiwum lub \\\\NAS\\Zdjęcia. Zacznij od 10 plików bez usuwania. Otwórz kilka kopii.\n\n" +
         "4. Aby wznowić, odczytaj listę i wybierz ten sam cel. Zgodne kopie zostaną pominięte po porównaniu. Różne wersje dostaną osobne nazwy.\n\n" +
-        "5. Zaznaczenie wszystkich widocznych dodaje je do bieżącego wyboru. Wybór pierwszych 10, 100 lub 1000 zastępuje zaznaczenie. Skrót Ctrl+A działa na liście.\n\n6. Każde źródło ma osobne zadanie. W trakcie kopiowania z iCloud możesz wybrać po lewej iPhone’a i rozpocząć kolejne.",
+        "5. Zaznaczenie wszystkich widocznych dodaje je do bieżącego wyboru. Wybór pierwszych 10, 100 lub 1000 zastępuje zaznaczenie. Skrót Ctrl+A działa na liście.\n\n6. Każde źródło ma osobne zadanie. W trakcie kopiowania z iCloud możesz wybrać po lewej iPhone’a i rozpocząć kolejne.\n\n" +
+        "7. Po usunięciu zdjęć miejsce w iPhonie może pozostać zajęte. Telefon trzyma je do 30 dni w albumie „Ostatnio usunięte”. Opróżnij go dopiero po sprawdzeniu kopii, bo tego nie można cofnąć.",
         "Jak zacząć", MessageBoxButton.OK, MessageBoxImage.Information);
     void Notice(string text) => MessageBox.Show(shell, text, "CopyMyICloude: " + Title(kind), MessageBoxButton.OK, MessageBoxImage.Warning);
 }
