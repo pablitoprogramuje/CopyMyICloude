@@ -40,9 +40,16 @@ final class Simulated: Source, @unchecked Sendable {
         onConfirm?(item.id)
         if item.id == changed { throw Failure("zmiana") }
     }
-    func remove(_ items: [Item], _ control: Control) throws -> Set<String> {
+    var onFinal: (() -> Void)?
+    var failAfter: Int?
+    func remove(_ items: [Item], _ control: Control, final: () throws -> Void, removed done: (String) -> Void) throws {
+        onFinal?()
+        try final()
         removed.append(items.map(\.id))
-        return Set(items.map(\.id)).subtracting(refused)
+        for (index, item) in items.enumerated() where !refused.contains(item.id) {
+            if index == failAfter { throw SourceLost("odłączono") }
+            done(item.id)
+        }
     }
 }
 func item(_ source: Simulated, _ id: String, _ names: [String], family: String? = nil, keep: String? = nil, folder: String = "2026-05") -> Item {
@@ -130,6 +137,20 @@ do {
     try task.copy()
     source.onConfirm = { if $0 == "b" { try? Data(count: 3000).write(to: task.receipts(for: "a")[0].file) } }
     check(fails { try task.clean() } && source.removed.isEmpty, "zmiana sprawdzonej kopii w trakcie kontroli partii")
+    let late = Simulated()
+    late.batchRemoval = true
+    let set = ["a", "b"].map { item(late, $0, [$0 + ".jpg"]) }
+    let last = job(late, set, "ostatnia chwila")
+    try last.copy()
+    late.onFinal = { try? FileManager.default.removeItem(at: last.receipts(for: "a")[0].file) }
+    check(fails { try last.clean() } && late.removed.isEmpty, "zniknięcie kopii tuż przed żądaniem usunięcia")
+    let partly = Simulated()
+    partly.batchRemoval = true
+    partly.failAfter = 1
+    let two = ["a", "b"].map { item(partly, $0, [$0 + ".jpg"]) }
+    let broken = job(partly, two, "przerwane")
+    try broken.copy()
+    check(fails { try broken.clean() } && broken.snapshot.removed == 1 && broken.snapshot.states["a"] == .removed, "częściowe usunięcie jest rozliczone")
     let control = Control(), stopping = Simulated()
     stopping.batchRemoval = true
     let more = ["a", "b"].map { item(stopping, $0, [$0 + ".jpg"]) }
@@ -185,6 +206,16 @@ do {
     try FileManager.default.removeItem(at: copied)
     try FileManager.default.createSymbolicLink(at: copied, withDestinationURL: folder.appendingPathComponent("pod"))
     check(fails { try task.clean() } && FileManager.default.fileExists(atPath: folder.appendingPathComponent("pod/plik.txt").path), "archiwum podmienione na łącze do źródła")
+    try FileManager.default.removeItem(at: copied)
+    let again = job(source, list, "drugie")
+    try again.copy()
+    let sub = folder.appendingPathComponent("pod"), second = base.appendingPathComponent("drugie/pod")
+    let saved = folder.appendingPathComponent("zapas")
+    try FileManager.default.moveItem(at: sub, to: saved)
+    try FileManager.default.createSymbolicLink(at: sub, withDestinationURL: second)
+    check(fails { try again.clean() } && FileManager.default.fileExists(atPath: second.appendingPathComponent("plik.txt").path), "źródło podmienione na łącze do archiwum")
+    try FileManager.default.removeItem(at: sub)
+    try FileManager.default.moveItem(at: saved, to: sub)
     let library = folder.appendingPathComponent("Test.photoslibrary")
     try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
     check(fails { _ = try FolderSource(library).scan(Control()) { _ in } }, "biblioteka Zdjęć nie jest zwykłym folderem")

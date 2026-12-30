@@ -8,6 +8,8 @@ public final class FolderSource: Source {
     public let exactSizes = true
     public let batchRemoval = false
     private let folder: URL
+    private let lock = NSLock()
+    private var checked: [String: Stamp] = [:]
 
     public init(_ folder: URL) { self.folder = folder.resolvingSymlinksInPath(); root = self.folder }
 
@@ -42,7 +44,7 @@ public final class FolderSource: Source {
     }
 
     public func read(_ item: Item, _ part: Part, _ control: Control, consume: @escaping (Data) throws -> Void) throws {
-        let handle = try FileHandle(forReadingFrom: folder.appendingPathComponent(part.id))
+        let handle = try FileHandle(forReadingFrom: try location(item))
         defer { try? handle.close() }
         while true {
             try control.checkpoint()
@@ -51,15 +53,29 @@ public final class FolderSource: Source {
                 try consume(data)
                 return false
             }
-            if done { return }
+            if done { break }
         }
+        // Suma potwierdza tylko lokalne bajty, a nowsza wersja może czekać w iCloud.
+        try current(item)
+    }
+
+    /// Podfolder mógł zostać zastąpiony łączem, np. do archiwum.
+    private func location(_ item: Item) throws -> URL {
+        let file = folder.appendingPathComponent(item.id)
+        try Paths.contained(file.deletingLastPathComponent(), folder)
+        let real = file.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
+        guard real == file.deletingLastPathComponent().pathComponents else { throw Failure("Folder źródłowy zawiera łącze.") }
+        _ = try Stamp(file)
+        return file
     }
 
     public func confirm(_ item: Item, hashes: [String: Data], _ control: Control) throws {
         try current(item)
-        guard try Paths.hash(folder.appendingPathComponent(item.id), control) == hashes[item.id] else {
+        let file = try location(item), before = try Stamp(file)
+        guard try Paths.hash(file, control) == hashes[item.id], try Stamp(file) == before else {
             throw Failure("Źródło zmieniło się po zapisie kopii.")
         }
+        lock.withLock { checked[item.id] = before }
     }
 
     /// Lokalna kopia z iCloud Drive może być starsza niż plik w chmurze.
@@ -72,14 +88,23 @@ public final class FolderSource: Source {
         }
     }
 
-    public func remove(_ items: [Item], _ control: Control) throws -> Set<String> {
-        var gone: Set<String> = []
+    public func remove(_ items: [Item], _ control: Control, final: () throws -> Void, removed: (String) -> Void) throws {
         for item in items {
-            try control.checkpoint()
-            try current(item)
-            try FileManager.default.trashItem(at: folder.appendingPathComponent(item.id), resultingItemURL: nil)
-            gone.insert(item.id)
+            try final()
+            // Koordynacja wstrzymuje zapis przez iCloud i inne programy na czas ostatniej kontroli i usunięcia.
+            var problem: NSError?
+            var failure: Error?
+            NSFileCoordinator().coordinate(writingItemAt: try location(item), options: .forDeleting, error: &problem) { file in
+                do {
+                    try current(item)
+                    guard file.path == (try location(item)).path, try Stamp(file) == lock.withLock({ checked[item.id] }) else {
+                        throw Failure("Źródło zmieniło się po sprawdzeniu.")
+                    }
+                    try FileManager.default.trashItem(at: file, resultingItemURL: nil)
+                } catch { failure = error }
+            }
+            if let error = failure ?? problem { throw error }
+            removed(item.id)
         }
-        return gone
     }
 }

@@ -18,6 +18,8 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
     private var ready = false
     private var lost = false
     private var restricted = false
+    /// Zestawy zmienione na telefonie po odczytaniu listy.
+    private var altered: Set<String> = []
     private var problem: String?
 
     private func locked<T>(_ body: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try body() }
@@ -128,7 +130,24 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
         }
     }
 
+    private static func family(_ item: ICCameraItem) -> String? {
+        item.name.map { (item.parentFolder?.name ?? "iPhone") + "/" + stem($0) }
+    }
+
+    private func unchanged(_ item: Item) throws {
+        try connected()
+        let same = locked {
+            !altered.contains(item.id) && item.parts.allSatisfy { part in files[part.id].map { Int64($0.fileSize) == part.size } ?? false }
+        }
+        guard same else { throw Failure("Zestaw na iPhonie zmienił się po odczytaniu listy. Odczytaj ją ponownie.") }
+    }
+
+    private func note(_ items: [ICCameraItem]) {
+        locked { if ready { altered.formUnion(items.compactMap(Self.family)) } }
+    }
+
     func confirm(_ item: Item, hashes: [String: Data], _ control: Control) throws {
+        try unchanged(item)
         for part in item.parts {
             var sum = Checksum()
             try read(item, part, control) { sum.add($0) }
@@ -136,12 +155,11 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
         }
     }
 
-    func remove(_ items: [Item], _ control: Control) throws -> Set<String> {
+    func remove(_ items: [Item], _ control: Control, final: () throws -> Void, removed: (String) -> Void) throws {
         guard let device = locked({ device }) else { throw SourceLost("Utracono połączenie z iPhone’em.") }
-        var gone: Set<String> = []
         for item in items {
-            try control.checkpoint()
-            try connected()
+            try unchanged(item)
+            try final()
             let group = locked { item.parts.compactMap { files[$0.id] } }
             guard group.count == item.parts.count else { continue }
             let answer = Box<Int>(), problem = Box<Error>(), done = DispatchSemaphore(value: 0)
@@ -153,12 +171,12 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
                 }
             }
             guard done.wait(timeout: .now() + 120) == .success else { throw Failure("iPhone nie potwierdził usunięcia w ciągu 2 minut.") }
-            if answer.value == group.count { gone.insert(item.id) }
+            if answer.value == group.count { removed(item.id) }
             else if device.iCloudPhotosEnabled {
                 throw Failure("Na iPhonie działają Zdjęcia w iCloud, więc może on odmawiać usuwania przez kabel. Użyj źródła „Zdjęcia i iCloud”.")
             } else if let error = problem.value { throw error }
+            else { throw Failure("iPhone usunął \(answer.value ?? 0) z \(group.count) plików pozycji \(item.name). Kopia w archiwum jest kompletna.") }
         }
-        return gone
     }
 
     // MARK: Zdarzenia urządzenia
@@ -180,9 +198,9 @@ final class PhoneSource: NSObject, Source, ICDeviceBrowserDelegate, ICCameraDevi
     func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) { locked { restricted = false } }
     func cameraDeviceDidEnableAccessRestriction(_ device: ICDevice) { locked { restricted = true } }
     func cameraDeviceDidChangeCapability(_ camera: ICCameraDevice) {}
-    func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {}
+    func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) { note(items) }
     func cameraDevice(_ camera: ICCameraDevice, didRemove items: [ICCameraItem]) {}
-    func cameraDevice(_ camera: ICCameraDevice, didRenameItems items: [ICCameraItem]) {}
+    func cameraDevice(_ camera: ICCameraDevice, didRenameItems items: [ICCameraItem]) { note(items) }
     func cameraDevice(_ camera: ICCameraDevice, didReceiveThumbnail thumbnail: CGImage?, for item: ICCameraItem, error: Error?) {}
     func cameraDevice(_ camera: ICCameraDevice, didReceiveMetadata metadata: [AnyHashable: Any]?, for item: ICCameraItem, error: Error?) {}
     func cameraDevice(_ camera: ICCameraDevice, didReceivePTPEvent eventData: Data) {}

@@ -59,23 +59,15 @@ public final class Transfer: @unchecked Sendable {
         return try body()
     }
 
-    /// Cechy pliku z chwili sprawdzenia sumy. Zmiana którejkolwiek unieważnia kontrolę.
-    private struct Stamp: Equatable { let number: UInt64, size: UInt64, modified: Date?, created: Date? }
-    private func stamp(_ file: URL) throws -> Stamp {
-        let values = try FileManager.default.attributesOfItem(atPath: file.path)
-        guard values[.type] as? FileAttributeType == .typeRegular else { throw Failure("Kopia nie jest zwykłym plikiem.") }
-        return Stamp(number: (values[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0, size: (values[.size] as? NSNumber)?.uint64Value ?? 0,
-                     modified: values[.modificationDate] as? Date, created: values[.creationDate] as? Date)
-    }
-
     // MARK: Kopiowanie
 
     public func copy() throws {
         let root = try Paths.prepare(source: source.root, destination: destination)
         locked { archive = root }
         if let free = Paths.free(root) {
-            let needed = items.reduce(Int64(0)) { sum, item in
-                sum + item.parts.reduce(0) { $0 + (FileManager.default.fileExists(atPath: target(root, item, $1).path) ? 0 : max($1.size, 0)) }
+            let needed = try items.reduce(Int64(0)) { sum, item in
+                try control.checkpoint()
+                return sum + item.parts.reduce(0) { $0 + (FileManager.default.fileExists(atPath: target(root, item, $1).path) ? 0 : max($1.size, 0)) }
             }
             if needed > free {
                 throw Failure("Brakuje ok. \(ByteCountFormatter.string(fromByteCount: needed - free, countStyle: .file)) miejsca. Zmniejsz zaznaczenie lub zmień dysk.")
@@ -145,7 +137,7 @@ public final class Transfer: @unchecked Sendable {
         locked { status.current = part.name }
 
         // Zgodną kopię rozpoznajemy bez ponownego zapisu, także na pełnym dysku.
-        if let size = (try? files.attributesOfItem(atPath: wanted.path))?[.size] as? NSNumber, part.size < 0 || size.int64Value == part.size {
+        if candidate(wanted, part.size) {
             var sum = SHA256()
             var count: Int64 = 0
             func undo() { locked { status.processed -= count } }
@@ -205,6 +197,20 @@ public final class Transfer: @unchecked Sendable {
             if try matches(file, count, digest) { return Receipt(part: part, file: file, hash: digest, size: count, existing: true) }
         }
         throw Failure("Obie nazwy są zajęte przez różne pliki. Wybierz inny folder.")
+    }
+
+    /// Czy pod tą nazwą lub nazwą z fragmentem sumy leży plik, który może być gotową kopią.
+    private func candidate(_ wanted: URL, _ size: Int64) -> Bool {
+        let files = FileManager.default
+        guard files.fileExists(atPath: wanted.path) else { return false }
+        let start = wanted.deletingPathExtension().lastPathComponent + " (", folder = wanted.deletingLastPathComponent()
+        let others = ((try? files.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasPrefix(start) && ($0 as NSString).pathExtension == wanted.pathExtension }
+            .map { folder.appendingPathComponent($0) }
+        return ([wanted] + others).contains { file in
+            guard size >= 0 else { return true }
+            return ((try? files.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value == size
+        }
     }
 
     private func variant(_ file: URL, _ digest: Data) -> URL {
@@ -267,8 +273,8 @@ public final class Transfer: @unchecked Sendable {
         let copies = receipts(for: item.id)
         for copy in copies {
             try place(copy)
-            let before = try stamp(copy.file)
-            guard try matches(copy.file, copy.size, copy.hash), try stamp(copy.file) == before else {
+            let before = try Stamp(copy.file)
+            guard try matches(copy.file, copy.size, copy.hash), try Stamp(copy.file) == before else {
                 throw Failure("Plik w archiwum zmienił się.")
             }
             locked { stamps[copy.file.path] = before }
@@ -286,17 +292,21 @@ public final class Transfer: @unchecked Sendable {
 
     private func remove(_ group: [Item]) throws {
         // Przy wspólnym usuwaniu od kontroli pierwszej kopii mogły minąć godziny.
-        for item in group {
-            for copy in receipts(for: item.id) {
-                try control.checkpoint()
-                try place(copy)
-                guard let checked = locked({ stamps[copy.file.path] }), try stamp(copy.file) == checked else {
-                    throw Failure("Kopia \(copy.part.name) zmieniła się po sprawdzeniu. Niczego więcej nie usunięto.")
+        func final() throws {
+            for item in group {
+                for copy in receipts(for: item.id) {
+                    try control.checkpoint()
+                    try place(copy)
+                    guard let checked = locked({ stamps[copy.file.path] }), try Stamp(copy.file) == checked else {
+                        throw Failure("Kopia \(copy.part.name) zmieniła się po sprawdzeniu. Niczego więcej nie usunięto.")
+                    }
                 }
             }
+            try control.checkpoint()
         }
-        try control.checkpoint()
-        let gone = try source.remove(group, control)
+        var gone: Set<String> = []
+        var failure: Error?
+        do { try source.remove(group, control, final: final) { gone.insert($0) } } catch { failure = error }
         // Najpierw pełne rozliczenie, aby błąd zapisu raportu nie ukrył wykonanych usunięć.
         locked {
             for item in group where gone.contains(item.id) {
@@ -304,6 +314,12 @@ public final class Transfer: @unchecked Sendable {
                 status.removed += 1
                 status.removedBytes += item.size
             }
+        }
+        if let failure {
+            for item in group where gone.contains(item.id) {
+                for copy in receipts(for: item.id) { try write(item, .removed, copy) }
+            }
+            throw failure
         }
         var left = 0
         for item in group {

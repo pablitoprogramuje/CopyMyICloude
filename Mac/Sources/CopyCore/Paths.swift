@@ -89,6 +89,19 @@ public enum Paths {
     }
 }
 
+/// Cechy pliku z chwili sprawdzenia sumy. Zmiana którejkolwiek unieważnia kontrolę.
+struct Stamp: Equatable {
+    let number: UInt64, size: UInt64, modified: Date?, created: Date?
+    init(_ file: URL) throws {
+        let values = try FileManager.default.attributesOfItem(atPath: file.path)
+        guard values[.type] as? FileAttributeType == .typeRegular else { throw Failure("\(file.lastPathComponent) nie jest zwykłym plikiem.") }
+        number = (values[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        size = (values[.size] as? NSNumber)?.uint64Value ?? 0
+        modified = values[.modificationDate] as? Date
+        created = values[.creationDate] as? Date
+    }
+}
+
 public extension Data {
     var hex: String { map { String(format: "%02X", $0) }.joined() }
 }

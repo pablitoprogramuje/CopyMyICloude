@@ -105,9 +105,11 @@ final class PhotosSource: Source {
     }
 
     func read(_ item: Item, _ part: Part, _ control: Control, consume: @escaping (Data) throws -> Void) throws {
-        guard let resource = PHAssetResource.assetResources(for: try asset(item)).first(where: { Self.identifier($0) == part.id }) else {
+        let matching = PHAssetResource.assetResources(for: try asset(item)).filter { Self.identifier($0) == part.id }
+        guard let resource = matching.first else {
             throw Failure("Biblioteka nie udostępnia już pliku \(part.name). Odczytaj listę ponownie.")
         }
+        guard matching.count == 1 else { throw Failure("Pozycja ma kilka plików o nazwie \(part.name). Nie można ich rozróżnić.") }
         let download = Download()
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
@@ -140,12 +142,13 @@ final class PhotosSource: Source {
         guard asset.canPerform(.delete) else { throw Failure("System nie pozwala usunąć tej pozycji.") }
     }
 
-    func remove(_ items: [Item], _ control: Control) throws -> Set<String> {
+    func remove(_ items: [Item], _ control: Control, final: () throws -> Void, removed: (String) -> Void) throws {
         // Wcześniej sprawdzone zdjęcie mogło zostać w międzyczasie zmienione, a kontrola całej partii trwa długo.
         for item in items {
             try control.checkpoint()
             try autoreleasepool { try confirm(item, hashes: [:], control) }
         }
+        try final()
         let identifiers = items.map(\.id)
         let options = PHFetchOptions()
         options.includeAllBurstAssets = true
@@ -161,6 +164,6 @@ final class PhotosSource: Source {
         PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: options).enumerateObjects { asset, _, _ in
             left.insert(asset.localIdentifier)
         }
-        return Set(identifiers).subtracting(left)
+        Set(identifiers).subtracting(left).forEach(removed)
     }
 }
