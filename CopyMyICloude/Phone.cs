@@ -8,11 +8,14 @@ internal sealed class Phone : ISource
 {
     static Key Property(uint id) => new(new("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C"), id);
     static Key Client(uint id) => new(new("204D9F0C-2292-4080-9F42-40664E70F859"), id);
+    static Key StorageKey(uint id) => new(new("01A3057A-74D6-4E80-BEA7-DC4C212CE50A"), id);
     static readonly Key Resource = new(new("E81E79BE-34F0-41BF-B53F-F1A06AE87842"), 0);
     static readonly Guid Storage = new("99ED0160-17FF-4C44-9D98-1D7A6F941921");
     static readonly Guid Folder = new("27E2E392-A111-48E0-AB0C-E17705A05F85");
     readonly IDevice device = Make<IDevice>("F7C0039A-4762-488A-B4B3-760EF9A1BA9B");
     readonly IKeys keys = Make<IKeys>("DE2D022D-2480-43BE-97F0-D1FA2CF98F4F");
+    readonly IKeys capacityKeys = Make<IKeys>("DE2D022D-2480-43BE-97F0-D1FA2CF98F4F");
+    string? storageId;
     readonly IContent content;
     readonly IProperties properties;
     readonly IResources resources;
@@ -97,6 +100,8 @@ internal sealed class Phone : ISource
             content.Properties(out properties);
             content.Transfer(out resources);
             foreach (uint number in new uint[] { 4, 5, 7, 11, 12, 19 }) keys.Add(Property(number));
+            capacityKeys.Add(StorageKey(4));
+            capacityKeys.Add(StorageKey(5));
         }
         catch { Dispose(); throw; }
         finally { Free(options); }
@@ -125,6 +130,65 @@ internal sealed class Phone : ISource
         finally { Free(values); }
     }
 
+    internal StorageInfo? TrySpace()
+    {
+        try { return Space(); }
+        catch (Exception) { return null; }
+    }
+
+    internal StorageInfo? Space()
+    {
+        StorageInfo? ReadSpace(string id)
+        {
+            properties.GetValues(id, capacityKeys, out var values);
+            try
+            {
+                if (values.ULong(StorageKey(4), out ulong capacity) != 0 ||
+                    values.ULong(StorageKey(5), out ulong free) != 0) return null;
+                return StorageInfo.FromDevice(capacity, free);
+            }
+            finally { Free(values); }
+        }
+        if (storageId != null) return ReadSpace(storageId);
+        foreach (var id in Children("DEVICE", default))
+        {
+            if (ReadSpace(id) is not { } space) continue;
+            storageId = id;
+            return space;
+        }
+        return null;
+    }
+
+    IEnumerable<string> Children(string id, CancellationToken token)
+    {
+        content.EnumObjects(0, id, 0, out var objects);
+        try
+        {
+            nint[] buffer = new nint[64];
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                uint count;
+                try
+                {
+                    Marshal.ThrowExceptionForHR(objects.Next((uint)buffer.Length, buffer, out count));
+                    for (int i = 0; i < count; i++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        yield return Marshal.PtrToStringUni(buffer[i]) ?? throw new IOException("Błędny identyfikator USB.");
+                    }
+                }
+                finally
+                {
+                    foreach (var pointer in buffer) Marshal.FreeCoTaskMem(pointer);
+                    Array.Clear(buffer);
+                }
+                if (count == 0) yield break;
+            }
+        }
+        finally { Free(objects); }
+    }
+
     public void Scan(Action<Entry> add, Action<string> warning, CancellationToken token)
     {
         var queue = new Queue<(string Id, string Path)>();
@@ -133,41 +197,17 @@ internal sealed class Phone : ISource
         while (queue.TryDequeue(out var parent))
         {
             token.ThrowIfCancellationRequested();
-            content.EnumObjects(0, parent.Id, 0, out var objects);
-            try
+            foreach (var id in Children(parent.Id, token))
             {
-                nint[] buffer = new nint[64];
-                while (true)
+                if (!seen.Add(id)) continue;
+                try
                 {
-                    token.ThrowIfCancellationRequested();
-                    uint count;
-                    try
-                    {
-                        int hr = objects.Next((uint)buffer.Length, buffer, out count);
-                        Marshal.ThrowExceptionForHR(hr);
-                        for (int i = 0; i < count; i++)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            string id = Marshal.PtrToStringUni(buffer[i]) ?? throw new IOException("Błędny identyfikator USB.");
-                            if (!seen.Add(id)) continue;
-                            try
-                            {
-                                var item = Describe(id, parent.Path, out bool folder);
-                                if (folder) queue.Enqueue((id, item.Relative));
-                                else add(item);
-                            }
-                            catch (IOException ex) { warning(ex.Message); }
-                        }
-                    }
-                    finally
-                    {
-                        foreach (var pointer in buffer) Marshal.FreeCoTaskMem(pointer);
-                        Array.Clear(buffer);
-                    }
-                    if (count == 0) break;
+                    var item = Describe(id, parent.Path, out bool folder);
+                    if (folder) queue.Enqueue((id, item.Relative));
+                    else add(item);
                 }
+                catch (IOException ex) { warning(ex.Message); }
             }
-            finally { Free(objects); }
         }
     }
 
@@ -213,7 +253,7 @@ internal sealed class Phone : ISource
     {
         if (closed) return;
         closed = true;
-        Free(resources); Free(properties); Free(content); Free(keys);
+        Free(resources); Free(properties); Free(content); Free(keys); Free(capacityKeys);
         try { device.Close(); } catch (COMException) { }
         finally { Free(device); }
     }

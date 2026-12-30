@@ -37,6 +37,31 @@ internal static class Program
         try
         {
             if (args.Length == 1 && args[0] == "--okno") { Render(); return 0; }
+            if (args is ["--odczyt" or "--lista", "usb" or "zdjecia" or "drive"])
+                return Task.Run(() => Probe(args[1], args[0] == "--odczyt")).GetAwaiter().GetResult();
+            if (args.Length == 1 && args[0] == "--usb")
+            {
+                Task.Run(() =>
+                {
+                    using var phone = Phone.Connect();
+                    Console.WriteLine($"Pamięć WPD: {phone.Space()?.ToString() ?? "brak danych"}");
+                    using var abort = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+                    int count = 0, errors = 0;
+                    long bytes = 0;
+                    var sw = Stopwatch.StartNew();
+                    try
+                    {
+                        phone.Scan(item =>
+                        {
+                            bytes += Math.Max(0, item.Size);
+                            if (++count == 100) abort.Cancel();
+                        }, _ => errors++, abort.Token);
+                    }
+                    catch (OperationCanceledException) when (abort.IsCancellationRequested) { }
+                    Console.WriteLine($"Odczyt metadanych. Liczba: {count}, bajty: {bytes}, ostrzeżenia: {errors}, czas: {sw.Elapsed}.");
+                }).GetAwaiter().GetResult();
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--icloud")
             {
                 foreach (var kind in new[] { SourceKind.Photos, SourceKind.Drive })
@@ -57,8 +82,70 @@ internal static class Program
         }
     }
 
+    // Tylko na wyraźne żądanie. Dane próbki pozostają w pamięci, bez zapisu treści ani nazw.
+    static int Probe(string kind, bool sample)
+    {
+        try
+        {
+            using ISource source = kind == "usb" ? Phone.Connect() :
+                new FolderSource(Cloud.Locations(kind == "drive" ? SourceKind.Drive : SourceKind.Photos)
+                .First(Directory.Exists));
+            if (source is Phone phone) Console.WriteLine($"Pamięć: {phone.Space()}");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+            int errors = 0;
+            var items = new List<Entry>();
+            var sw = Stopwatch.StartNew();
+            source.Scan(item =>
+            {
+                items.Add(item);
+                if (items.Count % 10000 == 0) Console.WriteLine($"Skan: {items.Count} elementów, {sw.Elapsed.TotalSeconds:0.0} s");
+            }, _ => errors++, timeout.Token);
+            Console.WriteLine($"Lista {kind}: {items.Count} pozycji, zdjęcia {items.Count(i => i.Kind == Category.Picture)}, filmy {items.Count(i => i.Kind == Category.Video)}, bajty {items.Sum(i => Math.Max(i.Size, 0))}, nieznane rozmiary {items.Count(i => i.Size < 0)}, ostrzeżenia {errors}, czas {sw.Elapsed.TotalSeconds:0.00} s");
+            if (kind == "drive" || !sample) return 0;
+            long total = 0;
+            int verified = 0;
+            sw.Restart();
+            foreach (var item in items.Where(i => i.Kind == Category.Picture && i.Size is > 0 and <= 16_000_000).Take(3))
+            {
+                try
+                {
+                    using var input = source.Read(item);
+                    using var copy = new MemoryStream((int)item.Size);
+                    using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    var buffer = new byte[256 * 1024];
+                    int n;
+                    while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (copy.Length + n > item.Size) throw new InvalidDataException();
+                        digest.AppendData(buffer, 0, n);
+                        copy.Write(buffer, 0, n);
+                    }
+                    copy.Position = 0;
+                    if (copy.Length != item.Size || !Transfer.Hash(copy, timeout.Token).SequenceEqual(digest.GetHashAndReset()))
+                        throw new InvalidDataException();
+                    total += copy.Length;
+                    verified++;
+                }
+                catch (Exception ex) { Console.WriteLine($"Błąd próbki: {ex.GetType().Name} 0x{ex.HResult:X8}"); }
+            }
+            Console.WriteLine($"Porównano: {verified}/3, bajty {total}, czas {sw.Elapsed.TotalSeconds:0.000} s, {total / 1e6 / sw.Elapsed.TotalSeconds:0.00} MB/s.");
+            return verified == 3 ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Błąd odczytu {kind}: {ex.GetType().Name} 0x{ex.HResult:X8}, metoda {ex.TargetSite?.Name}");
+            return 1;
+        }
+    }
+
     static void LocalTests()
     {
+        Check(StorageInfo.FromDevice(0, 0) == null && StorageInfo.FromDevice(10, 11) == null &&
+              StorageInfo.FromDevice(ulong.MaxValue, 0) == null, "odrzucanie niepoprawnych odczytów WPD");
+        Check(StorageInfo.FromDevice(100, 25) is { Percent: 75, Used: 75, Free: 25 }, "zajętość wg telefonu");
+        Check(StorageInfo.Folder(100, 40) is { Percent: 60, Used: 60 } &&
+              StorageInfo.Folder(100, 100) is { Percent: 0 } && StorageInfo.Folder(0, 0) == null,
+              "pasek plików pozostałych na liście po usuwaniu");
         string input = Path.Combine(Root, "Źródło");
         string output = Path.Combine(Root, "Kopia");
         Directory.CreateDirectory(Path.Combine(input, "grudzień"));
@@ -123,6 +210,7 @@ internal static class Program
         Check(File.Exists(batch[2].Id) && finish.Errors == 0, "źródło zachowane do końcowego potwierdzenia");
         finish.Clean(default);
         Check(finish.Removed == 1 && !File.Exists(batch[2].Id) && File.ReadAllText(batch[2].Detail!) == "UVW", "usuwanie po potwierdzeniu całego zadania");
+        Check(finish.RemovedBytes == 3 && clean.RemovedBytes == 0, "licznik uwzględnia wyłącznie potwierdzone usunięcia");
         var groupTest = Run(batch[..2], Cleanup.AtEnd, Path.Combine(Root, "Grupa"));
         groupTest.Copy(default);
         File.WriteAllText(batch[1].Detail!, "zmiana");
@@ -132,6 +220,7 @@ internal static class Program
         var now = Run(batch[..2], Cleanup.Immediately);
         now.Copy(default);
         Check(now.Removed == 2 && now.Skipped == 2 && batch[..2].All(x => !File.Exists(x.Id)), "bieżące usuwanie zweryfikowanej pary");
+        Check(now.RemovedBytes == batch[0].Size + batch[1].Size, "licznik obu elementów zestawu");
         using var cancel = new CancellationTokenSource();
         var paused = Run([batch[3]]);
         paused.Pause(true);
@@ -222,6 +311,7 @@ internal static class Program
         }
         window.Target.Text = @"\\NAS\Archiwum\iPhone";
         Capture("start.png");
+        window.DrawPhone(StorageInfo.FromDevice(256_000_000_000, 32_000_000_000), 0);
         window.Files.ItemsSource = Catalog();
         window.Empty.Visibility = Visibility.Collapsed;
         window.Tools.IsEnabled = true;
@@ -233,6 +323,7 @@ internal static class Program
         Capture("lista.png");
         window.Width = 1000;
         window.Height = 635;
+        window.DrawPhone(StorageInfo.FromDevice(256_000_000_000, 16_000_000_000), 2_500_000_000);
         window.When.Visibility = Visibility.Visible;
         window.Delete.IsChecked = true;
         window.Safety.Text = "Uwaga! Usunięcie może objąć iCloud i wszystkie połączone urządzenia.";

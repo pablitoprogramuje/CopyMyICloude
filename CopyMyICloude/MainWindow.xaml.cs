@@ -38,6 +38,7 @@ public partial class MainWindow : Window
         catch { Target.Text = defaultFolder; }
         timer.Tick += (_, _) => Tick();
         debounce.Tick += (_, _) => { debounce.Stop(); ApplyFilter(); };
+        Loaded += (_, _) => RefreshDevice();
         Filter.SelectedIndex = 0;
         Usb.IsChecked = true;
     }
@@ -47,7 +48,7 @@ public partial class MainWindow : Window
         kind = sender == Usb ? SourceKind.Usb : sender == Photos ? SourceKind.Photos :
             sender == Drive ? SourceKind.Drive : SourceKind.Folder;
         SourcePicker.Visibility = kind == SourceKind.Usb ? Visibility.Collapsed : Visibility.Visible;
-        if (!sourcePaths.ContainsKey(kind) && kind is SourceKind.Photos or SourceKind.Drive)
+        if (kind is SourceKind.Photos or SourceKind.Drive && !Directory.Exists(sourcePaths.GetValueOrDefault(kind)))
         {
             try { sourcePaths[kind] = Cloud.Locations(kind).FirstOrDefault(Directory.Exists) ?? ""; }
             catch { sourcePaths[kind] = ""; }
@@ -56,13 +57,18 @@ public partial class MainWindow : Window
         Heading.Text = ((RadioButton)sender).Content.ToString();
         BigIcon.Text = ((RadioButton)sender).Tag.ToString();
         ResetList();
+        if (IsLoaded && kind == SourceKind.Usb) RefreshDevice();
+        if (IsLoaded && kind is SourceKind.Photos or SourceKind.Drive && SourcePath.Text.Length > 0)
+            ScanClick(sender, args);
     }
 
     void ResetList()
     {
+        StopWatching();
         var old = source;
         source = null;
-        if (old != null) _ = Task.Run(old.Dispose);
+        ReleaseAfterReading(old);
+        ClearMeter();
         all.Clear();
         incomplete = false;
         selectedBytes = chosen = scanned = 0;
@@ -159,9 +165,17 @@ public partial class MainWindow : Window
         try
         {
             var list = new List<Entry>();
+            await deviceWork;
+            token.ThrowIfCancellationRequested();
+            if (kind is SourceKind.Photos or SourceKind.Drive) Watch(path);
             await Task.Run(() =>
             {
                 source = kind == SourceKind.Usb ? Phone.Connect() : new FolderSource(path);
+                if (source is Phone phone)
+                {
+                    var reading = phone.TrySpace();
+                    Dispatcher.InvokeAsync(() => { if (!token.IsCancellationRequested && source == phone) DrawPhone(reading, 0); });
+                }
                 source.Scan(x => { list.Add(x); Interlocked.Increment(ref scanned); },
                     warning => { first ??= warning; warnings++; }, token);
                 list.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Relative, b.Relative));
@@ -169,6 +183,8 @@ public partial class MainWindow : Window
             token.ThrowIfCancellationRequested();
             incomplete = warnings != 0;
             all.AddRange(list);
+            scannedBytes = all.Sum(x => Math.Max(x.Size, 0));
+            DrawFolder(0);
             foreach (var item in all) item.PropertyChanged += SelectionChanged;
             ApplyFilter();
             ScanLabel.Text = "Odśwież";
@@ -290,7 +306,7 @@ public partial class MainWindow : Window
         (now ? "Po sprawdzeniu każdego pliku lub zestawu jego źródło zostanie usunięte. Zatrzymanie nie cofnie wcześniejszych usunięć." :
           "Wszystkie kopie sprawdzono. Usunąć teraz zaznaczone pliki źródłowe?") +
         $"\n\nLiczba plików ze wszystkich filtrów: {number:N0}\nŹródło: {source?.Root ?? "iPhone przez USB"}\nArchiwum: {destination}\n\n" +
-        "Dotyczy również istniejących, identycznych kopii. Usunięcia mogą objąć iCloud i pozostałe urządzenia. Windows może nie udostępniać wszystkich wersji zdjęć. Zachowaj drugą kopię cennych plików.",
+            "Dotyczy również istniejących, identycznych kopii. Usunięcia mogą objąć iCloud i pozostałe urządzenia. Po przekroczeniu limitu iCloud odzyskanie zdjęć może być niemożliwe. Windows może nie udostępniać wszystkich wersji zdjęć. Zachowaj drugą kopię cennych plików.",
         "Potwierdź usuwanie ze źródła", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     async void StartClick(object sender, RoutedEventArgs e)
@@ -312,6 +328,11 @@ public partial class MainWindow : Window
             When.SelectedIndex == 1 ? Cleanup.Immediately : Cleanup.AtEnd;
         if (mode != Cleanup.Never)
         {
+            if (stale)
+            {
+                Notice("Lista w iCloud mogła się zmienić. Odśwież ją przed usuwaniem albo wykonaj samą kopię.");
+                return;
+            }
             try { Transfer.CheckGroups(all, items); }
             catch (Exception ex) { Notice(ex.Message); return; }
             if (mode == Cleanup.Immediately && !Confirm(true, items.Length, dest)) return;
@@ -321,10 +342,14 @@ public partial class MainWindow : Window
         var token = active!.Token;
         try
         {
+            await deviceWork;
+            token.ThrowIfCancellationRequested();
             await Task.Run(() => task.Copy(token), token);
             token.ThrowIfCancellationRequested();
             Tick();
-            if (mode == Cleanup.AtEnd && task.Errors == 0 && Confirm(false, items.Length, dest))
+            if (mode == Cleanup.AtEnd && task.Errors == 0 && stale)
+                Notice("Lista w iCloud zmieniła się podczas kopiowania. Kopie pozostają w archiwum. Odśwież listę przed usuwaniem.");
+            else if (mode == Cleanup.AtEnd && task.Errors == 0 && Confirm(false, items.Length, dest))
             {
                 clock.Restart();
                 samples.Clear();
@@ -347,7 +372,10 @@ public partial class MainWindow : Window
             batching = false;
             Delete.IsChecked = false;
             UpdateDeletion();
+            deletedSinceScan += task.RemovedBytes;
             Finish();
+            DrawFolder(0);
+            if (!closeAfter && kind == SourceKind.Usb && task.Removed > 0) RefreshDevice();
             if (IsLoaded) _ = UpdateSpace();
         }
     }
@@ -355,6 +383,7 @@ public partial class MainWindow : Window
     void Begin()
     {
         active = new();
+        MeterAction.IsEnabled = kind != SourceKind.Usb;
         Options.IsEnabled = Tools.IsEnabled = ScanButton.IsEnabled = ClearSelection.IsEnabled = false;
         Files.IsHitTestVisible = Files.IsEnabled = false;
         Start.Visibility = job == null ? Visibility.Collapsed : Visibility.Visible;
@@ -375,6 +404,7 @@ public partial class MainWindow : Window
         if (job == null) Percent.Text = "0%";
         active?.Dispose();
         active = null;
+        MeterAction.IsEnabled = true;
         job = null;
         Options.IsEnabled = ScanButton.IsEnabled = Files.IsHitTestVisible = Files.IsEnabled = true;
         Tools.IsEnabled = all.Count != 0;
@@ -398,6 +428,11 @@ public partial class MainWindow : Window
             return;
         }
         double now = clock.Elapsed.TotalSeconds;
+        if (job.Removed > 0)
+        {
+            if (kind == SourceKind.Usb) DrawPhone(job.DeviceSpace ?? lastPhone, deletedSinceScan + job.RemovedBytes);
+            else DrawFolder(job.RemovedBytes);
+        }
         int done = job.Cleaning ? job.Removed : job.Completed;
         long processed = job.Processed;
         double fraction = job.Cleaning || job.UnknownSizes || job.Total == 0 ? done / (double)job.Count : (double)processed / job.Total;
@@ -425,7 +460,7 @@ public partial class MainWindow : Window
 
     void OnClosing(object? sender, CancelEventArgs e)
     {
-        if (active == null) { source?.Dispose(); return; }
+        if (active == null) { StopWatching(); ReleaseAfterReading(source); source = null; return; }
         e.Cancel = true;
         if (closeAfter || MessageBox.Show(this, "Zatrzymać zadanie i zamknąć okno? Ukończone kopie pozostaną na dysku.",
             "CopyMyICloude", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
@@ -445,7 +480,7 @@ public partial class MainWindow : Window
 
     void HelpClick(object sender, RoutedEventArgs e) => MessageBox.Show(this,
         "1. USB — zainstaluj Urządzenia Apple, podłącz i odblokuj telefon. Stuknij „Zaufaj”. Przy optymalizacji miejsca w telefonie wybierz iCloud lub pobierz oryginały.\n\n" +
-        "2. iCloud — zaloguj się w iCloud dla Windows, włącz Zdjęcia lub Drive i wskaż odpowiedni folder. Zostaw miejsce na dysku pamięci podręcznej.\n\n" +
+            "2. iCloud — włącz Zdjęcia lub Drive w iCloud dla Windows i poczekaj na synchronizację. Program odczyta folder po wybraniu źródła. Pasek pokazuje rozmiar plików z listy. Zużycie całego konta sprawdzisz przez „Miejsce w iCloud”.\n\n" +
         "3. Wybierz archiwum poza synchronizacją, np. D:\\Archiwum lub \\\\NAS\\Zdjęcia. Zacznij od 10 plików bez usuwania. Otwórz kilka kopii.\n\n" +
         "4. Aby wznowić, odczytaj listę i wybierz ten sam cel. Zgodne kopie zostaną pominięte po porównaniu. Różne wersje dostaną osobne nazwy.\n\n" +
         "5. Zaznaczenie wszystkich widocznych dodaje je do bieżącego wyboru. Wybór pierwszych 10, 100 lub 1000 zastępuje zaznaczenie. Skrót Ctrl+A działa na liście.",

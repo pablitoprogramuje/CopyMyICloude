@@ -17,7 +17,10 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     readonly ConcurrentDictionary<Entry, long> partial = new();
     readonly ManualResetEventSlim gate = new(true);
     int completed, errors, skipped, removed, kept;
-    long processed, written;
+    long processed, written, removedBytes;
+    long nextSpaceCheck;
+    public long RemovedBytes => Interlocked.Read(ref removedBytes);
+    public volatile StorageInfo? DeviceSpace;
     public string Report { get; } = Path.Combine(logDirectory, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.jsonl");
     public int Completed => Volatile.Read(ref completed);
     public int Skipped => Volatile.Read(ref skipped);
@@ -229,8 +232,15 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 Current = copy.Item.Name;
                 source.Remove(copy.Item, copy.Hash, token, () => Wait(token));
                 copy.Item.State = Result.Removed;
+                Interlocked.Add(ref removedBytes, copy.Item.Size);
                 Interlocked.Increment(ref removed);
                 Log(report, copy.Item, copy);
+                if (source is Phone phone && Environment.TickCount64 >= nextSpaceCheck)
+                {
+                    // Używamy istniejącego połączenia pomiędzy operacjami na urządzeniu.
+                    DeviceSpace = phone.TrySpace();
+                    nextSpaceCheck = Environment.TickCount64 + 5000;
+                }
             }
             return true;
         }

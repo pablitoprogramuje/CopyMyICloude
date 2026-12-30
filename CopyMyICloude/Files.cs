@@ -163,7 +163,6 @@ internal static class Cloud
         {
             yield return Path.Combine(pics, @"iCloud Photos\Photos");
             yield return Path.Combine(home, @"Pictures\iCloud Photos\Photos");
-            yield return Path.Combine(pics, "iCloud Photos");
         }
         else
         {
