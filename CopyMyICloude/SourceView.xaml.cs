@@ -48,6 +48,7 @@ public partial class SourceView : UserControl
             catch { SourcePath.Text = ""; }
         }
         Heading.Text = Title(kind);
+        About.ToolTip = $"Wersja {AboutWindow.Version}";
         BigIcon.Text = Button(kind).Tag.ToString();
         Button(kind).IsChecked = true;
         ResetList();
@@ -541,6 +542,8 @@ public partial class SourceView : UserControl
         }
         catch (Exception ex) { Notice(ex.Message); }
     }
+
+    void AboutClick(object sender, RoutedEventArgs e) => new AboutWindow { Owner = shell }.ShowDialog();
 
     void HelpClick(object sender, RoutedEventArgs e) => MessageBox.Show(shell,
         "1. USB — zainstaluj Urządzenia Apple, podłącz i odblokuj telefon. Stuknij „Zaufaj”. Przy optymalizacji miejsca w telefonie wybierz iCloud lub pobierz oryginały.\n\n" +

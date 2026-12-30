@@ -1,0 +1,43 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Reflection;
+using System.Windows;
+
+namespace CopyMyICloude;
+
+internal sealed record Release(string Version, string Text);
+
+public partial class AboutWindow : Window
+{
+    // Numer pochodzi z pliku projektu, a skrót commitu dopisuje kompilator.
+    static readonly string[] Build = (typeof(AboutWindow).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "").Split('+');
+    internal static string Version => Build[0];
+
+    internal static readonly Release[] Releases =
+    [
+        new("1.5.0", "Okno „O aplikacji” z wersją i historią zmian."),
+        new("1.4.0", "Rozpoznawanie w archiwum oryginałów zgranych przez USB lub z iCloud.com."),
+        new("1.3.0", "Równoległe zadania dla każdego źródła. Porównanie kopii z oryginałem przed usunięciem."),
+        new("1.2.2", "Błąd filmu pozostającego w iCloud nie wstrzymuje usuwania sprawdzonych plików."),
+        new("1.2.1", "Bezpieczniejsze ładowanie składników systemu Windows."),
+        new("1.2.0", "Ochrona oryginałów w iCloud. Zatrzymanie kopiowania po utracie USB."),
+        new("1.1.0", "Pamięć iPhone’a i rozmiar listy iCloud."),
+        new("1.0.0", "Kopiowanie z iPhone’a, iCloud i folderu ze sprawdzaniem SHA-256.")
+    ];
+
+    public AboutWindow()
+    {
+        InitializeComponent();
+        VersionText.Text = $"Wersja {Version}" + (Build.Length > 1 && Build[1].Length >= 7 ? $"  •  {Build[1][..7]}" : "");
+        History.ItemsSource = Releases;
+    }
+
+    void LinkClick(object sender, RoutedEventArgs e)
+    {
+        string address = (string)((FrameworkElement)sender).Tag;
+        try { Process.Start(new ProcessStartInfo(address) { UseShellExecute = true }); }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        { MessageBox.Show(this, $"Nie udało się otworzyć przeglądarki. Adres: {address}", "O aplikacji", MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+}

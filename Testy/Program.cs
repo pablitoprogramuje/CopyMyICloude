@@ -581,12 +581,24 @@ internal static class Program
         Check(review.Accept.Content.ToString() == "Usuń z iCloud: 2" && files[1].Approved && !files[0].Approved, "okno decyzji liczy tylko zaznaczone");
         review.Show();
         review.UpdateLayout();
-        var picture = new RenderTargetBitmap((int)review.ActualWidth, (int)review.ActualHeight, 96, 96, PixelFormats.Pbgra32);
-        picture.Render((FrameworkElement)review.Content);
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(picture));
-        using (var file = File.Create("decyzja.png")) encoder.Save(file);
+        Check(AboutWindow.Releases[0].Version == AboutWindow.Version, "historia zawiera bieżącą wersję");
+        Save(review, "decyzja.png");
         review.Close();
+        var about = new AboutWindow();
+        about.Show();
+        Save(about, "oaplikacji.png");
+        about.Close();
         shell.Close();
+
+        static void Save(Window owner, string name)
+        {
+            owner.UpdateLayout();
+            var picture = new RenderTargetBitmap((int)owner.ActualWidth, (int)owner.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+            picture.Render((FrameworkElement)owner.Content);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(picture));
+            using var file = File.Create(name);
+            encoder.Save(file);
+        }
     }
 }

@@ -10,6 +10,7 @@
     </StackPanel>
     <Grid DockPanel.Dock="Bottom" Margin="0,9,0,0">
      <Button Content="Jak zacząć?" HorizontalAlignment="Left" Click="HelpClick" Style="{StaticResource Link}"/>
+     <Button x:Name="About" Content="O aplikacji" HorizontalAlignment="Center" Click="AboutClick" Style="{StaticResource Link}"/>
      <Button Content="Raporty  ↗" HorizontalAlignment="Right" Click="ReportsClick" Style="{StaticResource Link}"/>
     </Grid>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
