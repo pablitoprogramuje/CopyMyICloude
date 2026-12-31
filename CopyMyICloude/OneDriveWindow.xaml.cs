@@ -18,10 +18,11 @@ public partial class OneDriveWindow : Window
 
     void Draw(DeletionState state)
     {
-        bool warn = state != DeletionState.NoWarning;
+        bool warn = CloudDeletion.Warns(state);
         State.Text = warn ? CloudDeletion.Warning(state) + (state == DeletionState.RestartCloud ? " Przejdź do punktu 2." : "") :
+            state == DeletionState.Unknown ? "OneDrive jest zainstalowany, ale nie udało się sprawdzić, czy iCloud wysyła usunięcia. Uruchom iCloud albo wykonaj próbę z punktu 4." :
             "OneDrive jest zainstalowany, a iCloud nie zgłasza wyłączonego usuwania. Wykonaj próbę z punktu 4.";
-        State.Foreground = new SolidColorBrush(warn ? Color.FromRgb(0xA3, 0x5A, 0x00) : Color.FromRgb(0x07, 0x7B, 0x6C));
+        State.Foreground = new SolidColorBrush(state == DeletionState.Unknown ? Color.FromRgb(0x4B, 0x55, 0x63) : warn ? Color.FromRgb(0xA3, 0x5A, 0x00) : Color.FromRgb(0x07, 0x7B, 0x6C));
     }
 
     void CheckClick(object sender, RoutedEventArgs e) => Draw(CloudDeletion.Check());

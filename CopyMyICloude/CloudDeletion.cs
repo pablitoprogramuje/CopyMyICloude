@@ -1,6 +1,6 @@
 namespace CopyMyICloude;
 
-internal enum DeletionState { NoWarning, MissingOneDrive, RestartCloud }
+internal enum DeletionState { NoWarning, Unknown, MissingOneDrive, RestartCloud }
 
 // iCloud dla Windows przy starcie szuka wersji OneDrive'a. Bez niej usuwa pliki tylko z komputera i nie wysyła usunięć na serwer.
 // Dziennik iCloud nie jest udokumentowany, dlatego wynik służy wyłącznie do ostrzeżenia.
@@ -20,15 +20,17 @@ internal static class CloudDeletion
     internal static DeletionState Check() => Check(Logs, Programs);
     internal static DeletionState Check(string logs, params string[] programs) =>
         !programs.Any(File.Exists) ? DeletionState.MissingOneDrive :
-        Disabled(logs) ? DeletionState.RestartCloud : DeletionState.NoWarning;
+        Disabled(logs) switch { true => DeletionState.RestartCloud, false => DeletionState.NoWarning, null => DeletionState.Unknown };
+    internal static bool Warns(DeletionState state) => state is DeletionState.MissingOneDrive or DeletionState.RestartCloud;
 
     // Liczy się ostatnie uruchomienie iCloud. Data w nazwie dziennika porządkuje pliki.
     // Czytamy początki najwyżej 10 dzienników, bo sprawdzenie działa w wątku interfejsu.
-    static bool Disabled(string logs)
+    // Brak wyniku oznacza, że dziennika nie udało się odczytać albo nie ma w nim danych startu.
+    static bool? Disabled(string logs)
     {
         string[] files;
         try { files = Directory.GetFiles(logs, "iCloudPhotos.*.log"); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         foreach (var path in files.OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase).Take(10))
         {
             // Niedostępny dziennik nie może ukryć wcześniejszego wpisu o wyłączeniu usuwania.
@@ -43,7 +45,7 @@ internal static class CloudDeletion
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
-        return false;
+        return null;
     }
 
     internal static string Warning(DeletionState state) => state switch

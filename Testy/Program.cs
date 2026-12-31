@@ -323,6 +323,8 @@ internal static class Program
             Check(Item(name).KeepReason != null && Item(name).Status == label, "blokada usuwania: " + label);
         Check(Item("edycja.mp4").OriginalSize == "oryg. 90 B" && Item("dobry.heic").OriginalSize == "", "rozmiar oryginału na liście");
         Check(Transfer.Removable(list) == 1, "niepewny film chroni zdjęcie z zestawu");
+        Entry[] mixedSets = [new("x", "x.jpg", 5, null), new("y", "y.heic", 5, null) { Guarded = true, Original = new(5, 0, true, false, false, Zeros) }, new("z", "y.mov", 5, null) { Guarded = true }];
+        Check(mixedSets[1].KeepReason == null && Transfer.Deletable(mixedSets).Single() == mixedSets[0], "ostrzeżenie liczone zestawami");
         foreach (string part in new[] { "compl", "alt" })
         foreach (string none in new[] { "0", "NULL" })
         {
@@ -577,7 +579,7 @@ internal static class Program
             Check(CloudDeletion.Check(logs, program) == DeletionState.MissingOneDrive, "ostrzeżenie bez OneDrive'a i dziennika");
             Directory.CreateDirectory(logs);
             File.WriteAllText(program, "");
-            Check(CloudDeletion.Check(logs, program) == DeletionState.NoWarning, "brak dziennika iCloud bez ostrzeżenia o ponownym uruchomieniu");
+            Check(CloudDeletion.Check(logs, program) == DeletionState.Unknown, "brak dziennika iCloud bez ostrzeżenia o ponownym uruchomieniu");
             const string begin = "WARN\tLogICloudInfo\tRunning iCloudPhotos.exe\n";
             string old = Path.Combine(logs, "iCloudPhotos.2026-12-30_1714.log");
             File.WriteAllText(old, begin + "WARN\tOneDrive version not found. Disabling support for sync-up-deletes\n");
@@ -612,7 +614,7 @@ internal static class Program
             for (int i = 10; i < 60; i++) File.WriteAllText(Path.Combine(logs, $"iCloudPhotos.2026-12-{i}.log"), filler);
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var state = CloudDeletion.Check(logs, program);
-            Check(state == DeletionState.NoWarning && watch.ElapsedMilliseconds < 1000, $"wiele dzienników bez wpisów nie wstrzymuje okna ({watch.ElapsedMilliseconds} ms)");
+            Check(state == DeletionState.Unknown && !CloudDeletion.Warns(state) && watch.ElapsedMilliseconds < 1000, $"wiele dzienników bez wpisów nie wstrzymuje okna ({watch.ElapsedMilliseconds} ms)");
         }
         using var missing = new FolderSource(input, true, Path.Combine(Root, "brak.db"));
         Check(Scan(missing).All(x => x.KeepReason != null), "brak bazy iCloud blokuje każde usunięcie");

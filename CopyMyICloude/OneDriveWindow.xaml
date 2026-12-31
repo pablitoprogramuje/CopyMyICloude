@@ -25,7 +25,7 @@
   </Grid>
   <Button Content="Strona pobierania OneDrive’a  ↗" Tag="https://www.microsoft.com/microsoft-365/onedrive/download" Click="LinkClick" Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="-4,4,0,0"/>
   <TextBlock TextWrapping="Wrap" Margin="0,8,0,0" Text="2. Nie włączaj w OneDrive kopii zapasowej folderu Obrazy, bo jest w nim folder zdjęć iCloud. iCloud szuka wersji programu, więc logowanie do OneDrive’a nie powinno być potrzebne."/>
-  <TextBlock TextWrapping="Wrap" Margin="0,8,0,0" Text="3. Uruchom ponownie komputer, otwórz iCloud i zaczekaj na synchronizację. Potem kliknij „Sprawdź ponownie”."/>
+  <TextBlock TextWrapping="Wrap" Margin="0,8,0,0" Text="3. Uruchom ponownie komputer, otwórz iCloud i zaczekaj na synchronizację. Potem wybierz w aplikacji „Zdjęcia w iCloud”. Jeśli ostrzeżenie nad listą zniknęło, wykonaj próbę z punktu 4. Te kroki są też w README na GitHubie."/>
   <TextBlock TextWrapping="Wrap" Margin="0,8,0,0" Text="4. Usuń na próbę jedno zdjęcie z pewną kopią i sprawdź na iCloud.com, czy trafiło do „Ostatnio usuniętych”. Dopiero wtedy usuwaj resztę. Brak ostrzeżenia nie gwarantuje, że usuwanie działa."/>
   <TextBlock TextWrapping="Wrap" Margin="0,8,0,0" Text="Jeśli to nie pomoże albo nie chcesz instalować OneDrive’a, usuń zdjęcia na iCloud.com."/>
   </StackPanel>

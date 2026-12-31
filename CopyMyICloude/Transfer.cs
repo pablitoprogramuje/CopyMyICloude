@@ -67,9 +67,10 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     }
 
     // Liczba pozycji, które wolno usunąć. Jedna niepewna chroni cały zestaw.
-    public static int Removable(IEnumerable<Entry> selected) => selected
+    public static int Removable(IEnumerable<Entry> selected) => Deletable(selected).Count();
+    internal static IEnumerable<Entry> Deletable(IEnumerable<Entry> selected) => selected
         .GroupBy(Family, StringComparer.OrdinalIgnoreCase)
-        .Where(group => group.All(x => x.KeepReason == null)).Sum(group => group.Count());
+        .Where(group => group.All(x => x.KeepReason == null)).SelectMany(group => group);
 
     public void Copy(CancellationToken token)
     {

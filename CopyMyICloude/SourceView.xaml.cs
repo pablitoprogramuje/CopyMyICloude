@@ -327,14 +327,14 @@ public partial class SourceView : UserControl
     {
         deletion = state;
         CloudWarningText.Text = CloudDeletion.Warning(state);
-        CloudWarning.Visibility = state == DeletionState.NoWarning ? Visibility.Collapsed : Visibility.Visible;
+        CloudWarning.Visibility = CloudDeletion.Warns(state) ? Visibility.Visible : Visibility.Collapsed;
     }
     void CloudWarningClick(object sender, RoutedEventArgs e)
     {
         new OneDriveWindow(deletion) { Owner = shell }.ShowDialog();
         CheckCloudDeletion();
     }
-    string DeletionNote(IEnumerable<Entry> items) => deletion == DeletionState.NoWarning || !FromCloud(kind, items) ? "" :
+    string DeletionNote(IEnumerable<Entry> items) => !CloudDeletion.Warns(deletion) || !FromCloud(kind, items) ? "" :
         CloudDeletion.Warning(deletion) + " Pliki mogą zniknąć z komputera, a pozostać w iCloud i dalej zajmować miejsce.";
 
     void UpdateDeletion()
@@ -388,7 +388,7 @@ public partial class SourceView : UserControl
             try { Transfer.CheckGroups(all, items); }
             catch (Exception ex) { Notice(ex.Message); return; }
             int safe = Transfer.Removable(items);
-            if (mode == Cleanup.Immediately && safe > 0 && !Confirm(true, safe, items.Length - safe, dest, DeletionNote(items.Where(x => !x.Protected)))) return;
+            if (mode == Cleanup.Immediately && safe > 0 && !Confirm(true, safe, items.Length - safe, dest, DeletionNote(Transfer.Deletable(items)))) return;
         }
         var task = job = new Transfer(source, dest, items, LogDir, kind is SourceKind.Photos or SourceKind.Drive ? 4 : 2, mode, all);
         Begin();
