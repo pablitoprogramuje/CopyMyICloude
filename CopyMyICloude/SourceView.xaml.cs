@@ -29,6 +29,7 @@ public partial class SourceView : UserControl
     long selectedBytes;
     int scanned, chosen, generation;
     bool batching, closeAfter, incomplete;
+    DeletionState deletion;
     string defaultFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Archiwum iPhone");
 
     internal SourceView(MainWindow shell, SourceKind kind, string? target)
@@ -317,8 +318,25 @@ public partial class SourceView : UserControl
     }
 
     void DeleteClick(object sender, RoutedEventArgs e) => UpdateDeletion();
+    // Dotyczy tylko Zdjęć w iCloud. Stan może się zmienić po instalacji OneDrive'a lub ponownym uruchomieniu iCloud.
+    void CheckCloudDeletion() => DrawCloudWarning(kind == SourceKind.Photos ? CloudDeletion.Check() : DeletionState.NoWarning);
+    internal void DrawCloudWarning(DeletionState state)
+    {
+        deletion = state;
+        CloudWarningText.Text = CloudDeletion.Warning(state);
+        CloudWarning.Visibility = state == DeletionState.NoWarning ? Visibility.Collapsed : Visibility.Visible;
+    }
+    void CloudWarningClick(object sender, RoutedEventArgs e)
+    {
+        new OneDriveWindow(deletion) { Owner = shell }.ShowDialog();
+        CheckCloudDeletion();
+    }
+    string DeletionNote => deletion == DeletionState.NoWarning ? "" :
+        CloudDeletion.Warning(deletion) + " Pliki mogą zniknąć z komputera, a pozostać w iCloud i dalej zajmować miejsce.";
+
     void UpdateDeletion()
     {
+        CheckCloudDeletion();
         bool enabled = Delete.IsChecked == true;
         When.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         if (!enabled) When.SelectedIndex = 0;
@@ -330,7 +348,7 @@ public partial class SourceView : UserControl
     }
 
     bool Confirm(bool now, int number, int kept, string destination, int errors = 0, int guarded = 0) => MessageBox.Show(shell,
-        (now ? "Po sprawdzeniu każdego pliku lub zestawu jego źródło zostanie usunięte. Zatrzymanie nie cofnie wcześniejszych usunięć." :
+        (DeletionNote.Length > 0 ? $"UWAGA: {DeletionNote}\n\n" : "") + (now ? "Po sprawdzeniu każdego pliku lub zestawu jego źródło zostanie usunięte. Zatrzymanie nie cofnie wcześniejszych usunięć." :
           "Kopie sprawdzono. Usunąć teraz zaznaczone pliki źródłowe?") +
         $"\n\nDo usunięcia, ze wszystkich filtrów: {number:N0}\n" +
             (errors > 0 ? $"Pozostaną w źródle po błędzie kopiowania: {errors:N0}\n" : "") +
@@ -358,6 +376,7 @@ public partial class SourceView : UserControl
             When.SelectedIndex == 1 ? Cleanup.Immediately : Cleanup.AtEnd;
         if (mode != Cleanup.Never)
         {
+            CheckCloudDeletion();
             if (stale)
             {
                 Notice("Lista w iCloud mogła się zmienić. Odśwież ją przed usuwaniem albo wykonaj samą kopię.");
@@ -394,6 +413,7 @@ public partial class SourceView : UserControl
                 (task.Partial > 0 ? $"   •   Zachowane z niepełnych zestawów: {task.Partial:N0}" : "");
             int other = items.Count(x => x.OriginalSize.Length > 0 && x.State is Result.Copied or Result.Existing);
             if (other > 0) Status.Text += $"   •   Kopie w innej wersji: {other:N0}";
+            if (task.Removed > 0 && deletion != DeletionState.NoWarning) Status.Text += "   •   Sprawdź na iCloud.com, czy pliki zniknęły";
             if (task.Errors + task.Kept > 0)
                 Notice($"Błędy kopiowania: {task.Errors}. Usunięto ze źródła: {task.Removed}. Sprawdź raport." +
                     (task.EmptyReads > 0 ? $" Puste odczyty: {task.EmptyReads}." : "") + "\n\n" +
@@ -430,6 +450,7 @@ public partial class SourceView : UserControl
     async Task<bool> Approve(Transfer task, string dest)
     {
         var token = active!.Token;
+        CheckCloudDeletion();
         if (task.Pending.Any(x => x.Item.Protected && x.Item.CanApprove))
         {
             try
@@ -447,7 +468,7 @@ public partial class SourceView : UserControl
             token.ThrowIfCancellationRequested();
             clock.Stop();
             Status.Text = "Czekam na decyzję, co usunąć z iCloud";
-            return new ReviewWindow(task, details, $"Źródło: {source?.Root}\nArchiwum: {dest}") { Owner = shell }.ShowDialog() == true;
+            return new ReviewWindow(task, details, $"Źródło: {source?.Root}\nArchiwum: {dest}", DeletionNote) { Owner = shell }.ShowDialog() == true;
         }
         token.ThrowIfCancellationRequested();
         int ready = task.Removable();
@@ -554,7 +575,7 @@ public partial class SourceView : UserControl
 
     void HelpClick(object sender, RoutedEventArgs e) => MessageBox.Show(shell,
         "1. USB — na iPhonie otwórz Ustawienia → Aplikacje → Zdjęcia i w części „Przenieś na Maca lub PC” wybierz „Zachowaj oryginały”. Przy ustawieniu „Automatycznie” telefon konwertuje zdjęcia i może przekazać puste pliki. Zainstaluj Urządzenia Apple, podłącz i odblokuj telefon. Stuknij „Zaufaj”. Przy optymalizacji miejsca w telefonie wybierz iCloud lub pobierz oryginały.\n\n" +
-            "2. iCloud — włącz Zdjęcia lub Drive w iCloud dla Windows i poczekaj na synchronizację. Program odczyta folder po wybraniu źródła. Pasek pokazuje rozmiar plików w Windows, a opis pod nim rozmiar oryginałów w iCloud. Pliki oznaczone na pomarańczowo nie są pełnymi oryginałami. O ich usunięcie aplikacja zapyta osobno po skopiowaniu. Zużycie całego konta sprawdzisz przez „Miejsce w iCloud”.\n\n" +
+            "2. iCloud — włącz Zdjęcia lub Drive w iCloud dla Windows i poczekaj na synchronizację. Program odczyta folder po wybraniu źródła. Pasek pokazuje rozmiar plików w Windows, a opis pod nim rozmiar oryginałów w iCloud. Pliki oznaczone na pomarańczowo nie są pełnymi oryginałami. O ich usunięcie aplikacja zapyta osobno po skopiowaniu. Zużycie całego konta sprawdzisz przez „Miejsce w iCloud”. Usuwanie ze Zdjęć w iCloud wymaga zainstalowanego OneDrive’a. Gdy go brakuje, nad listą pojawi się ostrzeżenie z instrukcją.\n\n" +
         "3. Wybierz archiwum poza synchronizacją, np. D:\\Archiwum lub \\\\NAS\\Zdjęcia. Zacznij od 10 plików bez usuwania. Otwórz kilka kopii.\n\n" +
         "4. Aby wznowić, odczytaj listę i wybierz ten sam cel. Zgodne kopie zostaną pominięte po porównaniu. Różne wersje dostaną osobne nazwy.\n\n" +
         "5. Zaznaczenie wszystkich widocznych dodaje je do bieżącego wyboru. Wybór pierwszych 10, 100 lub 1000 zastępuje zaznaczenie. Skrót Ctrl+A działa na liście.\n\n6. Każde źródło ma osobne zadanie. W trakcie kopiowania z iCloud możesz wybrać po lewej iPhone’a i rozpocząć kolejne.\n\n" +

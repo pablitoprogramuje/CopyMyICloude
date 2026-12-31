@@ -16,6 +16,7 @@ public partial class AboutWindow : Window
 
     internal static readonly Release[] Releases =
     [
+        new("1.5.9", "Ostrzeżenie, gdy usuwanie z iCloud może nie działać, z instrukcją instalacji OneDrive’a."),
         new("1.5.8", "Instrukcja ustawienia iPhone’a „Zachowaj oryginały” i zwalniania miejsca po usunięciu zdjęć."),
         new("1.5.7", "Listę plików można przewijać podczas kopiowania."),
         new("1.5.6", "Zawieszone pobieranie filmów z iCloud nie blokuje już zdjęć, które są na dysku."),

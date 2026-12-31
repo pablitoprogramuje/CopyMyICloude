@@ -1,0 +1,50 @@
+namespace CopyMyICloude;
+
+internal enum DeletionState { NoWarning, MissingOneDrive, RestartCloud }
+
+// iCloud dla Windows przy starcie szuka wersji OneDrive'a. Bez niej usuwa pliki tylko z komputera i nie wysyła usunięć na serwer.
+// Dziennik iCloud nie jest udokumentowany, dlatego wynik służy wyłącznie do ostrzeżenia.
+internal static class CloudDeletion
+{
+    internal const string Command = "winget install --id Microsoft.OneDrive -e --source winget";
+
+    static readonly string Logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        @"Packages\AppleInc.iCloud_nzyj5cx40ttqa\LocalCache\Local\Logs");
+    static readonly string[] Programs =
+    [
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\OneDrive\OneDrive.exe"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Microsoft OneDrive\OneDrive.exe"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Microsoft OneDrive\OneDrive.exe")
+    ];
+
+    internal static DeletionState Check() => Check(Logs, Programs);
+    internal static DeletionState Check(string logs, params string[] programs) =>
+        !programs.Any(File.Exists) ? DeletionState.MissingOneDrive :
+        Disabled(logs) ? DeletionState.RestartCloud : DeletionState.NoWarning;
+
+    // Liczy się ostatnie uruchomienie iCloud. Data w nazwie dziennika porządkuje pliki.
+    static bool Disabled(string logs)
+    {
+        try
+        {
+            foreach (var path in Directory.GetFiles(logs, "iCloudPhotos.*.log").OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(file);
+                var start = new char[128 * 1024];
+                string text = new(start, 0, reader.ReadBlock(start));
+                if (text.Contains("Disabling support for sync-up-deletes", StringComparison.Ordinal)) return true;
+                if (text.Contains("LogICloudInfo", StringComparison.Ordinal)) return false;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return false;
+    }
+
+    internal static string Warning(DeletionState state) => state switch
+    {
+        DeletionState.MissingOneDrive => "Usuwanie z iCloud może nie działać. Na tym komputerze nie ma OneDrive’a, a iCloud dla Windows wymaga go do wysyłania usunięć.",
+        DeletionState.RestartCloud => "Usuwanie z iCloud może nie działać. OneDrive jest zainstalowany, ale iCloud przy ostatnim starcie wyłączył wysyłanie usunięć.",
+        _ => ""
+    };
+}

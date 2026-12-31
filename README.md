@@ -93,6 +93,17 @@ Komunikat o pustym pliku oznacza, że telefon podał rozmiar, ale nie przekazał
 
 Oba tryby obejmują również istniejące kopie o identycznej treści. Przed usunięciem program ponownie weryfikuje źródło i kopię. Puste pliki, nieznane rozmiary i brak wybranych elementów powiązanego zestawu blokują usuwanie. Parowanie na podstawie nazwy jest przybliżeniem. Urządzenie może odmówić usunięcia. Sprawdź wynik synchronizacji w aplikacji Apple. Program nie opróżnia albumu „Ostatnio usunięte”. Usunięte zdjęcia mogą zajmować w nim miejsce w telefonie do 30 dni. Opróżnij go dopiero po sprawdzeniu kopii, bo tej operacji nie można cofnąć.
 
+### Usuwanie ze Zdjęć w iCloud wymaga OneDrive’a
+
+iCloud dla Windows przy starcie szuka zainstalowanego OneDrive’a. Gdy go nie znajdzie, wyłącza wysyłanie usunięć: zdjęcia znikają z komputera, ale pozostają w iCloud i zajmują miejsce. Zachowanie stwierdzono w dzienniku iCloud 15.11. Apple go nie opisuje. Aplikacja pokazuje wtedy ostrzeżenie nad listą i przed potwierdzeniem usuwania. Przycisk **Jak to naprawić?** otwiera instrukcję.
+
+1. Sprawdź kopie. Po ponownym uruchomieniu iCloud może wysłać także wcześniejsze usunięcia. Oryginały, których nie masz w archiwum, pobierz wcześniej z iCloud.com.
+2. Zainstaluj OneDrive’a poleceniem `winget install --id Microsoft.OneDrive -e --source winget` albo ze [strony Microsoft](https://www.microsoft.com/microsoft-365/onedrive/download). Nie włączaj kopii zapasowej folderu Obrazy.
+3. Uruchom ponownie komputer, otwórz iCloud i zaczekaj na synchronizację.
+4. Usuń na próbę jedno zdjęcie i sprawdź na iCloud.com, czy trafiło do „Ostatnio usuniętych”.
+
+Brak ostrzeżenia nie potwierdza, że usuwanie działa. Bez OneDrive’a zdjęcia można usunąć na iCloud.com. Kopiowanie go nie wymaga.
+
 ## Prywatność i raporty
 
 Dane dostępowe obsługują Apple i Windows. Aplikacja nie wysyła telemetrii. W `%LOCALAPPDATA%\CopyMyICloude` pozostają ostatni katalog docelowy oraz lokalne raporty JSONL. Przycisk **Raporty** otwiera folder zawierający nazwy plików, ścieżki, wyniki, sumy SHA-256 i komunikaty błędów. Raportu z prywatnymi ścieżkami nie dołączaj do publicznych zgłoszeń.

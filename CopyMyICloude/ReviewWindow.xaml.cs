@@ -36,9 +36,11 @@ public partial class ReviewWindow : Window
     readonly string action = "Usuń z iCloud";
     bool batching;
 
-    internal ReviewWindow(Transfer job, Dictionary<string, MediaDetails>? details, string place = "")
+    internal ReviewWindow(Transfer job, Dictionary<string, MediaDetails>? details, string place = "", string note = "")
     {
         InitializeComponent();
+        CloudNote.Text = note;
+        if (note.Length > 0) CloudNote.Visibility = Visibility.Visible;
         this.job = job;
         Items = job.Decisions()
             .Select(x => new ReviewItem(x, details?.GetValueOrDefault(x.Item.Id)))

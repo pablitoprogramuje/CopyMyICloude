@@ -72,6 +72,12 @@
      <Button x:Name="MeterAction" Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center" FontSize="13" Padding="10,7" Click="MeterClick"/>
     </Grid>
    </Border>
+   <Border x:Name="CloudWarning" Background="#FFF4E5" CornerRadius="12" BorderBrush="#F0C98F" BorderThickness="1" Padding="15,8" Margin="0,10,0,0" Visibility="Collapsed">
+    <DockPanel>
+     <Button DockPanel.Dock="Right" Content="Jak to naprawić?" Margin="14,0,0,0" FontSize="13" Padding="10,7" VerticalAlignment="Center" Click="CloudWarningClick"/>
+     <TextBlock x:Name="CloudWarningText" TextWrapping="Wrap" FontSize="13" Foreground="#7A4300"/>
+    </DockPanel>
+   </Border>
    </StackPanel>
    <Border Grid.Row="1" Background="White" CornerRadius="15" BorderBrush="{StaticResource Line}" BorderThickness="1">
     <Grid>

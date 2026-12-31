@@ -572,6 +572,24 @@ internal static class Program
             Task.WaitAll(Task.Run(() => left.Copy(default)), Task.Run(() => right.Copy(default)));
             Check(left.Errors + right.Errors == 0 && Directory.GetFiles(shared, "*", SearchOption.AllDirectories).Length == 8, "równoległe zadania dwóch źródeł");
         }
+        {
+            string logs = Path.Combine(Root, "Dzienniki"), program = Path.Combine(logs, "OneDrive.exe");
+            Check(CloudDeletion.Check(logs, program) == DeletionState.MissingOneDrive, "ostrzeżenie bez OneDrive'a i dziennika");
+            Directory.CreateDirectory(logs);
+            File.WriteAllText(program, "");
+            Check(CloudDeletion.Check(logs, program) == DeletionState.NoWarning, "brak dziennika iCloud bez ostrzeżenia o ponownym uruchomieniu");
+            const string begin = "WARN\tLogICloudInfo\tRunning iCloudPhotos.exe\n";
+            string old = Path.Combine(logs, "iCloudPhotos.2026-12-30_1714.log");
+            File.WriteAllText(old, begin + "WARN\tOneDrive version not found. Disabling support for sync-up-deletes\n");
+            using (new FileStream(old, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                Check(CloudDeletion.Check(logs, program) == DeletionState.RestartCloud, "wyłączone usuwanie w otwartym dzienniku iCloud");
+            File.WriteAllText(Path.Combine(logs, "iCloudPhotos.2026-12-31_0800.log"), "iCloudPhotos begins\n");
+            Check(CloudDeletion.Check(logs, program) == DeletionState.RestartCloud, "dziennik bez danych startu nie ukrywa ostrzeżenia");
+            File.WriteAllText(Path.Combine(logs, "iCloudPhotos.2026-12-31_0900.log"), begin);
+            Check(CloudDeletion.Check(logs, program) == DeletionState.NoWarning, "nowe uruchomienie iCloud usuwa ostrzeżenie");
+            File.Delete(program);
+            Check(CloudDeletion.Check(logs, program) == DeletionState.MissingOneDrive, "ostrzeżenie po odinstalowaniu OneDrive'a");
+        }
         using var missing = new FolderSource(input, true, Path.Combine(Root, "brak.db"));
         Check(Scan(missing).All(x => x.KeepReason != null), "brak bazy iCloud blokuje każde usunięcie");
         File.WriteAllText(Path.Combine(Root, "zla.db"), "to nie jest baza");
@@ -728,6 +746,8 @@ internal static class Program
             new Entry("3", @"Photos\IMG_0003.MOV", 789_200_000, null) { Guarded = true, Original = new(343_100_000, 0, true, false) },
             new Entry("4", @"Photos\film.mp4", 2_156_000_000, null) { Guarded = true, Original = new(17_126_000_000, 0, false, false) }
         };
+        Check(window.CloudWarning.Visibility == Visibility.Collapsed, "ostrzeżenie o usuwaniu tylko dla iCloud");
+        window.DrawCloudWarning(DeletionState.MissingOneDrive);
         Capture("icloud.png");
         shell.Width = 1000;
         shell.Height = 635;
@@ -739,6 +759,7 @@ internal static class Program
         window.Cancel.Visibility = Visibility.Visible;
         window.Start.Content = "Pauza";
         Capture("male.png");
+        window.DrawCloudWarning(DeletionState.NoWarning);
         shell.Show(SourceKind.Folder);
         window.ShowActivity(SourceKind.Photos, "45%");
         shell.Current.ShowActivity(SourceKind.Photos, "45%");
@@ -782,7 +803,7 @@ internal static class Program
         using var demo = new Simulated { ShortAt = "" };
         var job = new Transfer(demo, Path.Combine(Root, "Podglad"), files, Logs, 1, Cleanup.AtEnd, files);
         job.Copy(default);
-        var review = new ReviewWindow(job, new() { ["1"] = new(3840, 2160, "HEVC", 100), ["2"] = new(4032, 3024, "", 0), ["3"] = new(1920, 1080, "HEVC", 30) });
+        var review = new ReviewWindow(job, new() { ["1"] = new(3840, 2160, "HEVC", 100), ["2"] = new(4032, 3024, "", 0), ["3"] = new(1920, 1080, "HEVC", 30) }, "", CloudDeletion.Warning(DeletionState.MissingOneDrive));
         review.Items[0].Fill(new(1280, 720, "H.264", 100));
         review.Choose(review.Items.Where(x => x.Group == "Bez filmu Live"), true);
         Check(review.Accept.Content.ToString() == "Usuń z iCloud: 2" && files[1].Approved && !files[0].Approved, "okno decyzji liczy tylko zaznaczone");
@@ -791,6 +812,10 @@ internal static class Program
         Check(AboutWindow.Releases[0].Version == AboutWindow.Version, "historia zawiera bieżącą wersję");
         Save(review, "decyzja.png");
         review.Close();
+        var guide = new OneDriveWindow(DeletionState.RestartCloud);
+        guide.Show();
+        Save(guide, "onedrive.png");
+        guide.Close();
         var about = new AboutWindow();
         about.Show();
         Save(about, "oaplikacji.png");
