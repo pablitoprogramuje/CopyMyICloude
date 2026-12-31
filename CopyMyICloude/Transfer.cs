@@ -271,12 +271,12 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             .Select(x => (x.ToArray(), x.Count() == sizes[x.Key])).ToArray();
     }
     Dictionary<string, int>? sizes;
-    IEnumerable<Receipt> Allowed() => Groups().Where(x => x.Complete && x.Group.All(y => !y.Item.Protected)).SelectMany(x => x.Group);
-    public int Removable() => Allowed().Count();
+    internal IEnumerable<Receipt> Deletable() => Groups().Where(x => x.Complete && x.Group.All(y => !y.Item.Protected)).SelectMany(x => x.Group);
+    public int Removable() => Deletable().Count();
     // Pozycje, które zgoda użytkownika naprawdę odblokuje. Niepełny lub niepewny zestaw i tak zostaje w źródle.
     public Receipt[] Decisions() => Groups().Where(x => x.Complete && x.Group.All(y => !y.Item.Protected || y.Item.CanApprove))
         .SelectMany(x => x.Group).Where(x => x.Item.Protected).ToArray();
-    public long RemovableCloudBytes() => Allowed().Sum(x => x.Item.Original is { } cloud ? cloud.Size + cloud.MotionSize + cloud.AlternativeSize : x.Item.Guarded ? Math.Max(x.Item.Size, 0) : 0);
+    public long RemovableCloudBytes() => Deletable().Sum(x => x.Item.Original is { } cloud ? cloud.Size + cloud.MotionSize + cloud.AlternativeSize : x.Item.Guarded ? Math.Max(x.Item.Size, 0) : 0);
 
     bool RemoveGroup(Receipt[] group, TextWriter report, CancellationToken token, bool complete)
     {

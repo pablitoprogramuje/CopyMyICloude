@@ -388,7 +388,7 @@ public partial class SourceView : UserControl
             try { Transfer.CheckGroups(all, items); }
             catch (Exception ex) { Notice(ex.Message); return; }
             int safe = Transfer.Removable(items);
-            if (mode == Cleanup.Immediately && safe > 0 && !Confirm(true, safe, items.Length - safe, dest, DeletionNote(items))) return;
+            if (mode == Cleanup.Immediately && safe > 0 && !Confirm(true, safe, items.Length - safe, dest, DeletionNote(items.Where(x => !x.Protected)))) return;
         }
         var task = job = new Transfer(source, dest, items, LogDir, kind is SourceKind.Photos or SourceKind.Drive ? 4 : 2, mode, all);
         Begin();
@@ -416,7 +416,7 @@ public partial class SourceView : UserControl
                 (task.Partial > 0 ? $"   •   Zachowane z niepełnych zestawów: {task.Partial:N0}" : "");
             int other = items.Count(x => x.OriginalSize.Length > 0 && x.State is Result.Copied or Result.Existing);
             if (other > 0) Status.Text += $"   •   Kopie w innej wersji: {other:N0}";
-            if (task.Removed > 0 && DeletionNote(items).Length > 0) Status.Text += "   •   Sprawdź na iCloud.com, czy pliki zniknęły";
+            if (task.Removed > 0 && DeletionNote(items.Where(x => x.State == Result.Removed)).Length > 0) Status.Text += "   •   Sprawdź na iCloud.com, czy pliki zniknęły";
             if (task.Errors + task.Kept > 0)
                 Notice($"Błędy kopiowania: {task.Errors}. Usunięto ze źródła: {task.Removed}. Sprawdź raport." +
                     (task.EmptyReads > 0 ? $" Puste odczyty: {task.EmptyReads}." : "") + "\n\n" +
@@ -453,8 +453,6 @@ public partial class SourceView : UserControl
     async Task<bool> Approve(Transfer task, string dest)
     {
         var token = active!.Token;
-        CheckCloudDeletion();
-        string note = DeletionNote(task.Pending.Select(x => x.Item));
         if (task.Pending.Any(x => x.Item.Protected && x.Item.CanApprove))
         {
             try
@@ -472,11 +470,15 @@ public partial class SourceView : UserControl
             token.ThrowIfCancellationRequested();
             clock.Stop();
             Status.Text = "Czekam na decyzję, co usunąć z iCloud";
+            // Przeszukiwanie archiwum mogło trwać długo, dlatego stan iCloud sprawdzamy tuż przed pytaniem.
+            CheckCloudDeletion();
+            string note = DeletionNote(task.Decisions().Concat(task.Deletable()).Select(x => x.Item));
             return new ReviewWindow(task, details, $"Źródło: {source?.Root}\nArchiwum: {dest}", note) { Owner = shell }.ShowDialog() == true;
         }
         token.ThrowIfCancellationRequested();
         int ready = task.Removable();
-        return ready > 0 && Confirm(false, ready, 0, dest, note, task.Errors, task.Count - task.Removed - task.Errors - ready);
+        CheckCloudDeletion();
+        return ready > 0 && Confirm(false, ready, 0, dest, DeletionNote(task.Deletable().Select(x => x.Item)), task.Errors, task.Count - task.Removed - task.Errors - ready);
     }
 
     internal void Begin()

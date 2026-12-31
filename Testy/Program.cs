@@ -596,6 +596,24 @@ internal static class Program
         Entry plain = new("a", "a.jpg", 1, null), cloudy = new("b", "b.jpg", 1, null) { Guarded = true };
         Check(SourceView.FromCloud(SourceKind.Folder, [plain, cloudy]) && !SourceView.FromCloud(SourceKind.Folder, [plain]) &&
             !SourceView.FromCloud(SourceKind.Drive, [plain]) && SourceView.FromCloud(SourceKind.Photos, []), "ostrzeżenie także dla zdjęć iCloud w zwykłym folderze");
+        {
+            using var mixed = new Simulated();
+            Entry[] files = [new("a.heic", "a.heic", 5, null), new("c.heic", "c.heic", 5, null) { Guarded = true }];
+            var job = new Transfer(mixed, Path.Combine(Root, "Mieszany"), files, Logs, 1, Cleanup.AtEnd, files);
+            job.Copy(default);
+            Check(job.Pending.Length == 2 && job.Deletable().Single().Item == files[0] &&
+                !SourceView.FromCloud(SourceKind.Folder, job.Deletable().Select(x => x.Item)), "chronione zdjęcie nie wywołuje ostrzeżenia przy usuwaniu zwykłego pliku");
+        }
+        {
+            string logs = Path.Combine(Root, "WieleDziennikow"), program = Path.Combine(Root, "Dzienniki", "obecny.exe");
+            Directory.CreateDirectory(logs);
+            File.WriteAllText(program, "");
+            string filler = new('x', 200_000);
+            for (int i = 10; i < 60; i++) File.WriteAllText(Path.Combine(logs, $"iCloudPhotos.2026-12-{i}.log"), filler);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var state = CloudDeletion.Check(logs, program);
+            Check(state == DeletionState.NoWarning && watch.ElapsedMilliseconds < 1000, $"wiele dzienników bez wpisów nie wstrzymuje okna ({watch.ElapsedMilliseconds} ms)");
+        }
         using var missing = new FolderSource(input, true, Path.Combine(Root, "brak.db"));
         Check(Scan(missing).All(x => x.KeepReason != null), "brak bazy iCloud blokuje każde usunięcie");
         File.WriteAllText(Path.Combine(Root, "zla.db"), "to nie jest baza");

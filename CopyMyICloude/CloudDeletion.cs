@@ -23,12 +23,13 @@ internal static class CloudDeletion
         Disabled(logs) ? DeletionState.RestartCloud : DeletionState.NoWarning;
 
     // Liczy się ostatnie uruchomienie iCloud. Data w nazwie dziennika porządkuje pliki.
+    // Czytamy początki najwyżej 10 dzienników, bo sprawdzenie działa w wątku interfejsu.
     static bool Disabled(string logs)
     {
         string[] files;
         try { files = Directory.GetFiles(logs, "iCloudPhotos.*.log"); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
-        foreach (var path in files.OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+        foreach (var path in files.OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase).Take(10))
         {
             // Niedostępny dziennik nie może ukryć wcześniejszego wpisu o wyłączeniu usuwania.
             try
