@@ -30,6 +30,7 @@ public partial class SourceView : UserControl
     int scanned, chosen, generation;
     bool batching, closeAfter, incomplete;
     DeletionState deletion;
+    internal const string KeepOriginals = "W ustawieniach Zdjęć na iPhonie, w części „Przenieś na Maca lub PC”, wybierz „Zachowaj oryginały”.";
     string defaultFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Archiwum iPhone");
 
     internal SourceView(MainWindow shell, SourceKind kind, string? target)
@@ -125,7 +126,7 @@ public partial class SourceView : UserControl
         };
         EmptyHelp.Text = kind switch
         {
-            SourceKind.Usb => "Użyj kabla do transmisji danych i wybierz „Zaufaj”, gdy telefon o to zapyta. W ustawieniach Zdjęć na iPhonie, w części „Przenieś na Maca lub PC”, wybierz „Zachowaj oryginały”.",
+            SourceKind.Usb => "Użyj kabla do transmisji danych i wybierz „Zaufaj”, gdy telefon o to zapyta. " + KeepOriginals,
             SourceKind.Folder => "Możesz najpierw sprawdzić kopiowanie na kilku lokalnych plikach. Struktura katalogów zostanie zachowana.",
             _ => "Zaloguj się w aplikacji iCloud dla Windows i włącz synchronizację. Jeśli folder nie został wykryty, wskaż go ręcznie."
         };
@@ -318,8 +319,10 @@ public partial class SourceView : UserControl
     }
 
     void DeleteClick(object sender, RoutedEventArgs e) => UpdateDeletion();
-    // Dotyczy tylko Zdjęć w iCloud. Stan może się zmienić po instalacji OneDrive'a lub ponownym uruchomieniu iCloud.
-    void CheckCloudDeletion() => DrawCloudWarning(kind == SourceKind.Photos ? CloudDeletion.Check() : DeletionState.NoWarning);
+    // Zdjęcia iCloud można wskazać także jako zwykły folder.
+    internal static bool FromCloud(SourceKind kind, IEnumerable<Entry> items) => kind == SourceKind.Photos || items.Any(x => x.Guarded);
+    // Stan może się zmienić po instalacji OneDrive'a lub ponownym uruchomieniu iCloud.
+    void CheckCloudDeletion() => DrawCloudWarning(FromCloud(kind, all) ? CloudDeletion.Check() : DeletionState.NoWarning);
     internal void DrawCloudWarning(DeletionState state)
     {
         deletion = state;
@@ -331,7 +334,7 @@ public partial class SourceView : UserControl
         new OneDriveWindow(deletion) { Owner = shell }.ShowDialog();
         CheckCloudDeletion();
     }
-    string DeletionNote => deletion == DeletionState.NoWarning ? "" :
+    string DeletionNote(IEnumerable<Entry> items) => deletion == DeletionState.NoWarning || !FromCloud(kind, items) ? "" :
         CloudDeletion.Warning(deletion) + " Pliki mogą zniknąć z komputera, a pozostać w iCloud i dalej zajmować miejsce.";
 
     void UpdateDeletion()
@@ -347,8 +350,8 @@ public partial class SourceView : UserControl
             "Oryginały pozostaną na miejscu. Każdą kopię sprawdzimy sumą SHA-256.";
     }
 
-    bool Confirm(bool now, int number, int kept, string destination, int errors = 0, int guarded = 0) => MessageBox.Show(shell,
-        (DeletionNote.Length > 0 ? $"UWAGA: {DeletionNote}\n\n" : "") + (now ? "Po sprawdzeniu każdego pliku lub zestawu jego źródło zostanie usunięte. Zatrzymanie nie cofnie wcześniejszych usunięć." :
+    bool Confirm(bool now, int number, int kept, string destination, string note, int errors = 0, int guarded = 0) => MessageBox.Show(shell,
+        (note.Length > 0 ? $"UWAGA: {note}\n\n" : "") + (now ? "Po sprawdzeniu każdego pliku lub zestawu jego źródło zostanie usunięte. Zatrzymanie nie cofnie wcześniejszych usunięć." :
           "Kopie sprawdzono. Usunąć teraz zaznaczone pliki źródłowe?") +
         $"\n\nDo usunięcia, ze wszystkich filtrów: {number:N0}\n" +
             (errors > 0 ? $"Pozostaną w źródle po błędzie kopiowania: {errors:N0}\n" : "") +
@@ -385,7 +388,7 @@ public partial class SourceView : UserControl
             try { Transfer.CheckGroups(all, items); }
             catch (Exception ex) { Notice(ex.Message); return; }
             int safe = Transfer.Removable(items);
-            if (mode == Cleanup.Immediately && safe > 0 && !Confirm(true, safe, items.Length - safe, dest)) return;
+            if (mode == Cleanup.Immediately && safe > 0 && !Confirm(true, safe, items.Length - safe, dest, DeletionNote(items))) return;
         }
         var task = job = new Transfer(source, dest, items, LogDir, kind is SourceKind.Photos or SourceKind.Drive ? 4 : 2, mode, all);
         Begin();
@@ -413,7 +416,7 @@ public partial class SourceView : UserControl
                 (task.Partial > 0 ? $"   •   Zachowane z niepełnych zestawów: {task.Partial:N0}" : "");
             int other = items.Count(x => x.OriginalSize.Length > 0 && x.State is Result.Copied or Result.Existing);
             if (other > 0) Status.Text += $"   •   Kopie w innej wersji: {other:N0}";
-            if (task.Removed > 0 && deletion != DeletionState.NoWarning) Status.Text += "   •   Sprawdź na iCloud.com, czy pliki zniknęły";
+            if (task.Removed > 0 && DeletionNote(items).Length > 0) Status.Text += "   •   Sprawdź na iCloud.com, czy pliki zniknęły";
             if (task.Errors + task.Kept > 0)
                 Notice($"Błędy kopiowania: {task.Errors}. Usunięto ze źródła: {task.Removed}. Sprawdź raport." +
                     (task.EmptyReads > 0 ? $" Puste odczyty: {task.EmptyReads}." : "") + "\n\n" +
@@ -451,6 +454,7 @@ public partial class SourceView : UserControl
     {
         var token = active!.Token;
         CheckCloudDeletion();
+        string note = DeletionNote(task.Pending.Select(x => x.Item));
         if (task.Pending.Any(x => x.Item.Protected && x.Item.CanApprove))
         {
             try
@@ -468,11 +472,11 @@ public partial class SourceView : UserControl
             token.ThrowIfCancellationRequested();
             clock.Stop();
             Status.Text = "Czekam na decyzję, co usunąć z iCloud";
-            return new ReviewWindow(task, details, $"Źródło: {source?.Root}\nArchiwum: {dest}", DeletionNote) { Owner = shell }.ShowDialog() == true;
+            return new ReviewWindow(task, details, $"Źródło: {source?.Root}\nArchiwum: {dest}", note) { Owner = shell }.ShowDialog() == true;
         }
         token.ThrowIfCancellationRequested();
         int ready = task.Removable();
-        return ready > 0 && Confirm(false, ready, 0, dest, task.Errors, task.Count - task.Removed - task.Errors - ready);
+        return ready > 0 && Confirm(false, ready, 0, dest, note, task.Errors, task.Count - task.Removed - task.Errors - ready);
     }
 
     internal void Begin()

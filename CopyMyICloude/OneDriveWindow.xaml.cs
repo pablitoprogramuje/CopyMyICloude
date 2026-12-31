@@ -11,6 +11,7 @@ public partial class OneDriveWindow : Window
     internal OneDriveWindow(DeletionState state)
     {
         InitializeComponent();
+        MaxHeight = SystemParameters.WorkArea.Height;
         CommandText.Text = CloudDeletion.Command;
         Draw(state);
     }

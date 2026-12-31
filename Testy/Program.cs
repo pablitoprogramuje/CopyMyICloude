@@ -585,11 +585,17 @@ internal static class Program
                 Check(CloudDeletion.Check(logs, program) == DeletionState.RestartCloud, "wyłączone usuwanie w otwartym dzienniku iCloud");
             File.WriteAllText(Path.Combine(logs, "iCloudPhotos.2026-12-31_0800.log"), "iCloudPhotos begins\n");
             Check(CloudDeletion.Check(logs, program) == DeletionState.RestartCloud, "dziennik bez danych startu nie ukrywa ostrzeżenia");
-            File.WriteAllText(Path.Combine(logs, "iCloudPhotos.2026-12-31_0900.log"), begin);
+            string recent = Path.Combine(logs, "iCloudPhotos.2026-12-31_0900.log");
+            File.WriteAllText(recent, begin);
+            using (new FileStream(recent, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Check(CloudDeletion.Check(logs, program) == DeletionState.RestartCloud, "niedostępny dziennik nie ukrywa wcześniejszego ostrzeżenia");
             Check(CloudDeletion.Check(logs, program) == DeletionState.NoWarning, "nowe uruchomienie iCloud usuwa ostrzeżenie");
             File.Delete(program);
             Check(CloudDeletion.Check(logs, program) == DeletionState.MissingOneDrive, "ostrzeżenie po odinstalowaniu OneDrive'a");
         }
+        Entry plain = new("a", "a.jpg", 1, null), cloudy = new("b", "b.jpg", 1, null) { Guarded = true };
+        Check(SourceView.FromCloud(SourceKind.Folder, [plain, cloudy]) && !SourceView.FromCloud(SourceKind.Folder, [plain]) &&
+            !SourceView.FromCloud(SourceKind.Drive, [plain]) && SourceView.FromCloud(SourceKind.Photos, []), "ostrzeżenie także dla zdjęć iCloud w zwykłym folderze");
         using var missing = new FolderSource(input, true, Path.Combine(Root, "brak.db"));
         Check(Scan(missing).All(x => x.KeepReason != null), "brak bazy iCloud blokuje każde usunięcie");
         File.WriteAllText(Path.Combine(Root, "zla.db"), "to nie jest baza");
@@ -815,6 +821,11 @@ internal static class Program
         var guide = new OneDriveWindow(DeletionState.RestartCloud);
         guide.Show();
         Save(guide, "onedrive.png");
+        Check(guide.ActualHeight <= SystemParameters.WorkArea.Height, "instrukcja mieści się na ekranie");
+        guide.MaxHeight = 480;
+        guide.UpdateLayout();
+        Save(guide, "onedrive-niski.png");
+        Check(guide.Steps.ScrollableHeight > 0, "instrukcja przewija się na niskim ekranie");
         guide.Close();
         var about = new AboutWindow();
         about.Show();

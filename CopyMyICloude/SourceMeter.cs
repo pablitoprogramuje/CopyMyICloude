@@ -108,13 +108,13 @@ public partial class SourceView
         if (result != null && source == null)
         {
             EmptyTitle.Text = "iPhone jest podłączony";
-            EmptyHelp.Text = "Odczytaj listę, aby wybrać zdjęcia i filmy do skopiowania.";
+            EmptyHelp.Text = "Odczytaj listę, aby wybrać zdjęcia i filmy do skopiowania. " + KeepOriginals;
             Connect.Content = "Pokaż pliki z iPhone’a";
         }
         else if (result == null && source == null)
         {
             EmptyTitle.Text = "Podłącz i odblokuj iPhone’a";
-            EmptyHelp.Text = "Sprawdź połączenie USB i potwierdź zaufanie na telefonie.";
+            EmptyHelp.Text = "Sprawdź połączenie USB i potwierdź zaufanie na telefonie. " + KeepOriginals;
             Connect.Content = "Połącz z iPhone’em";
         }
     }

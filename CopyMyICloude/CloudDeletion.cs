@@ -25,9 +25,13 @@ internal static class CloudDeletion
     // Liczy się ostatnie uruchomienie iCloud. Data w nazwie dziennika porządkuje pliki.
     static bool Disabled(string logs)
     {
-        try
+        string[] files;
+        try { files = Directory.GetFiles(logs, "iCloudPhotos.*.log"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        foreach (var path in files.OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
         {
-            foreach (var path in Directory.GetFiles(logs, "iCloudPhotos.*.log").OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+            // Niedostępny dziennik nie może ukryć wcześniejszego wpisu o wyłączeniu usuwania.
+            try
             {
                 using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var reader = new StreamReader(file);
@@ -36,8 +40,8 @@ internal static class CloudDeletion
                 if (text.Contains("Disabling support for sync-up-deletes", StringComparison.Ordinal)) return true;
                 if (text.Contains("LogICloudInfo", StringComparison.Ordinal)) return false;
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         return false;
     }
 
