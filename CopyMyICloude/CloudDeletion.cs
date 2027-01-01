@@ -8,7 +8,7 @@ internal static class CloudDeletion
 {
     internal const string Command = "winget install --id Microsoft.OneDrive -e --source winget";
 
-    static readonly string Logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+    internal static readonly string Logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         @"Packages\AppleInc.iCloud_nzyj5cx40ttqa\LocalCache\Local\Logs");
     static readonly string[] Programs =
     [

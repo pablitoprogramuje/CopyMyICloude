@@ -34,7 +34,7 @@ public partial class ReviewWindow : Window
     readonly CancellationTokenSource reading = new();
     internal ReviewItem[] Items { get; }
     readonly string action = "Usuń z iCloud";
-    bool batching;
+    bool batching, syncing;
 
     internal ReviewWindow(Transfer job, Dictionary<string, MediaDetails>? details, string place = "", string note = "")
     {
@@ -65,7 +65,9 @@ public partial class ReviewWindow : Window
         {
             var target = group?.ToArray() ?? Items;
             var box = new CheckBox { Content = $"{group?.Key ?? "Wszystkie"} ({target.Length:N0})", Margin = new(0, 0, 20, 4), Tag = target };
-            box.Click += (_, _) => Choose(target, box.IsChecked == true);
+            // Czytniki ekranu przełączają pole bez zdarzenia Click.
+            box.Checked += (_, _) => { if (!syncing) Choose(target, true); };
+            box.Unchecked += (_, _) => { if (!syncing) Choose(target, false); };
             Groups.Children.Add(box);
         }
         foreach (var item in Items) item.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(ReviewItem.Chosen) && !batching) Update(); };
@@ -85,12 +87,14 @@ public partial class ReviewWindow : Window
     void Update()
     {
         foreach (var item in Items) item.Receipt.Item.Approved = item.Chosen;
+        syncing = true;
         foreach (CheckBox box in Groups.Children)
         {
             var target = (ReviewItem[])box.Tag;
             int number = target.Count(x => x.Chosen);
             box.IsChecked = number == 0 ? false : number == target.Length ? true : null;
         }
+        syncing = false;
         int chosen = Items.Count(x => x.Chosen), total = job.Removable();
         Summary.Text = $"Zaznaczone oryginały bez pełnej kopii: {chosen:N0}. Usunięcie zwolni w iCloud ok. {Format.Bytes(job.RemovableCloudBytes())}.";
         Accept.Content = $"{action}: {total:N0}";

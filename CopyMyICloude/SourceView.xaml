@@ -98,6 +98,7 @@
         <MenuItem Header="Pierwsze 10 widocznych" Tag="10" Click="PickItems"/>
         <MenuItem Header="Pierwsze 100 widocznych" Tag="100" Click="PickItems"/>
         <MenuItem Header="Pierwsze 1000 widocznych" Tag="1000" Click="PickItems"/>
+       <MenuItem Header="Pierwsze 10 000 widocznych" Tag="10000" Click="PickItems"/>
         <Separator/><MenuItem Header="Tylko błędy" Tag="failed" Click="PickItems"/>
         <MenuItem Header="Wyczyść wszystkie zaznaczenia" Tag="none" Click="PickItems"/>
        </ContextMenu></Button.ContextMenu>

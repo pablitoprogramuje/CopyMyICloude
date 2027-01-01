@@ -25,7 +25,19 @@ internal sealed class Entry(string id, string relative, long size, DateTime? mod
     internal bool Guarded { get; init; }
     internal bool Offline { get; private set; }
     internal CloudOriginal? Original { get; init; }
+    // Zawartość pobrała aplikacja, więc po sprawdzeniu kopii może ją zwolnić. Plików pobranych wcześniej nie ruszamy.
+    internal bool Downloaded { get; set; }
+    // Serwer odmówił już wydania tego pliku. Przy powtórce iCloud często milczy, więc czekamy krócej.
+    // Pamiętamy to do zamknięcia aplikacji, także po odświeżeniu listy i w kolejnych zadaniach.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> refusals = new(StringComparer.OrdinalIgnoreCase);
+    public bool Refused
+    {
+        get => refusals.ContainsKey(Id);
+        set { if (value) refusals[Id] = true; else refusals.TryRemove(Id, out _); }
+    }
     internal void MarkOffline() => Offline = true;
+    // iCloud konwertuje takie filmy przy pobieraniu i nie zawsze je udostępnia, także przy sprawnym połączeniu.
+    internal bool Converts => Original is { Exact: true } cloud && cloud.Size != Size;
     internal void Adopt(long length, DateTime time)
     {
         Size = length;
@@ -148,9 +160,14 @@ internal interface ISource : IDisposable
     void Remove(Entry item, byte[] digest, CancellationToken token, Action beforeDelete);
     // Kontrola całego zestawu przed pierwszym usunięciem.
     void Verify(Entry item) { }
+    // Zwalnia miejsce zajęte przez zawartość pobraną z chmury na potrzeby kopii.
+    bool Release(Entry item) => false;
     // Pliki, które źródło ma teraz w zestawie tej pozycji.
     IEnumerable<string> Related(Entry item) => [];
 }
+
+// Plik w źródle różni się od skopiowanego. Zostaje w źródle, ale nie świadczy o problemie z pozostałymi.
+internal sealed class SourceChangedException(string message) : IOException(message);
 
 internal sealed class FolderSource(string directory, bool photos = false, string? database = null) : ISource
 {
@@ -216,22 +233,31 @@ internal sealed class FolderSource(string directory, bool photos = false, string
     static bool IsOffline(FileAttributes attributes) => ((int)attributes & 0x00441000) != 0;
 
     // Odczyt z chmury potrafi nie wrócić wcale. Osobny wątek pozwala wtedy pominąć plik albo zatrzymać zadanie.
-    internal static T Limited<T>(Func<T> work, CancellationToken token, int limit = 90_000, bool download = false)
+    internal static T Limited<T>(Func<T> work, CancellationToken token, int limit = 90_000, bool download = false, Func<bool>? refused = null)
     {
         // Porzucone pobierania zajmują wątki do czasu odpowiedzi systemu. Pliki, które już są na dysku, nie czekają na nie.
         for (long end = Environment.TickCount64 + limit; download && Stuck >= 16;)
         {
-            if (Environment.TickCount64 >= end) throw new IOException("iCloud nie odpowiada na wcześniejsze żądania. Spróbuj ponownie później.");
+            if (Environment.TickCount64 >= end) throw new CloudTimeoutException("iCloud nie odpowiada na wcześniejsze żądania. Spróbuj ponownie później.");
             token.WaitHandle.WaitOne(Math.Min(limit, 500));
             token.ThrowIfCancellationRequested();
         }
-        var probe = Task.Factory.StartNew(work, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        bool finished = false;
-        try { finished = Task.WaitAny([probe], limit, token) == 0; }
+        uint thread = 0;
+        var probe = Task.Factory.StartNew(() => { Volatile.Write(ref thread, Paths.ThreadId()); return work(); }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        bool finished = false, denied = false;
+        try
+        {
+            if (refused == null) finished = Task.WaitAny([probe], limit, token) == 0;
+            else
+                for (long end = Environment.TickCount64 + limit; !finished && !denied && Environment.TickCount64 < end;)
+                    if (!(finished = Task.WaitAny([probe], 300, token) == 0)) denied = refused();
+        }
         finally
         {
             if (!finished)
             {
+                // Porzucone otwarcie przerywamy, bo inaczej zajmuje miejsce następnym pobraniom.
+                if (download && Volatile.Read(ref thread) is var id and not 0 && !probe.IsCompleted) Paths.CancelWait(id);
                 Interlocked.Increment(ref stuck);
                 probe.ContinueWith(x =>
                 {
@@ -241,7 +267,8 @@ internal sealed class FolderSource(string directory, bool photos = false, string
                 }, TaskScheduler.Default);
             }
         }
-        if (!finished) throw new IOException("iCloud nie odpowiedział w ciągu 90 s. Pominięto plik. Spróbuj ponownie później.");
+        if (denied) throw new CloudRefusedException();
+        if (!finished) throw new CloudTimeoutException("iCloud nie odpowiedział w ciągu 90 s. Pominięto plik. Spróbuj ponownie później.");
         return probe.GetAwaiter().GetResult();
     }
     static int stuck;
@@ -296,7 +323,7 @@ internal sealed class FolderSource(string directory, bool photos = false, string
             bool ready = false;
             try { ready = answer.Wait(limit, token); }
             finally { if (!ready) Close(); }
-            if (!ready) throw new IOException("iCloud nie odpowiedział w ciągu 90 s. Pominięto plik. Spróbuj ponownie później.");
+            if (!ready) throw new CloudTimeoutException("iCloud nie odpowiedział w ciągu 90 s. Pominięto plik. Spróbuj ponownie później.");
             if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
             Buffer.BlockCopy(block, 0, buffer, offset, read);
             return read;
@@ -333,6 +360,12 @@ internal sealed class FolderSource(string directory, bool photos = false, string
     // iCloud konwertuje filmy dopiero przy pobieraniu. Zmienia wtedy rozmiar i datę pliku z listy.
     static void Download(Entry item, string path, CancellationToken token)
     {
+        bool remote = IsOffline(File.GetAttributes(path));
+        long mark = CloudRefusals.Shared.Mark();
+        bool Refused() => item.Guarded && CloudRefusals.Shared.Since(item.Name, mark);
+        // Limit obejmuje wszystkie próby, bo system sam zgłasza błąd po minucie i każda powtórka trwałaby tyle samo. Konwersja filmu potrzebuje więcej czasu.
+        long end = item.Converts ? long.MaxValue : Environment.TickCount64 + (item.Refused ? 20_000 : 90_000);
+        IOException Denied() { item.Refused = true; return new CloudRefusedException(); }
         for (int attempt = 0; ; attempt++)
         {
             token.ThrowIfCancellationRequested();
@@ -343,13 +376,19 @@ internal sealed class FolderSource(string directory, bool photos = false, string
                     using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
                     file.ReadByte();
                     return (file.Length, File.GetLastWriteTimeUtc(file.SafeFileHandle));
-                }, token, download: true);
+                }, token, (int)Math.Clamp(end - Environment.TickCount64, 1000, 90_000), true, Refused);
                 if (length == 0 && item.Size > 0) throw new EmptySourceException("iCloud zwrócił pusty plik. Spróbuj ponownie później.");
                 item.Adopt(length, time);
+                item.Downloaded = remote;
+                item.Refused = false;
                 return;
             }
+            catch (CloudRefusedException) { throw Denied(); }
+            catch (CloudTimeoutException) when (item.Refused) { throw Denied(); }
             catch (IOException ex) when ((ex.HResult & 0xFFFF0000) == 0x80070000 && CloudBusy.Contains(ex.HResult & 0xFFFF))
             {
+                if (Refused() || (item.Refused && Environment.TickCount64 >= end)) throw Denied();
+                if (Environment.TickCount64 >= end) throw new CloudTimeoutException("iCloud nie odpowiedział w ciągu 90 s. Pominięto plik. Spróbuj ponownie później.");
                 if (attempt >= Delays.Length)
                     throw new IOException($"iCloud nie udostępnił pliku mimo {attempt + 1} prób. Spróbuj później lub otwórz go w Eksploratorze. {ex.Message}");
                 token.WaitHandle.WaitOne(TimeSpan.FromSeconds(Delays[attempt]));
@@ -373,11 +412,34 @@ internal sealed class FolderSource(string directory, bool photos = false, string
         catch { input.Dispose(); throw; }
     }
 
+    public bool Release(Entry item)
+    {
+        try
+        {
+            var path = Paths.Under(Root, item.Relative);
+            // 0x80000: użytkownik wybrał „Zawsze zachowuj na tym urządzeniu”.
+            // Windows ukrywa znacznik pliku chmurowego przed zwykłymi aplikacjami. Plikom spoza chmury sam odmawia zwolnienia.
+            if (!item.Downloaded || ((int)File.GetAttributes(path) & 0x80000) != 0) return false;
+            // Antywirus lub Eksplorator może jeszcze przez chwilę czytać nowy plik.
+            for (int attempt = 0; ; attempt++)
+            {
+                // iCloud może nie odpowiedzieć także na zwolnienie. Kopia jest już gotowa, więc nie czekamy długo.
+                if (Limited(() => Paths.Dehydrate(path, item.Size, item.Modified), default, 15_000) == 0) break;
+                if (attempt == 3) return false;
+                Thread.Sleep(150);
+            }
+            item.Downloaded = false;
+            item.MarkOffline();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     public void Verify(Entry item)
     {
         // Zdjęcie mogło zostać zmienione na innym urządzeniu już po odczytaniu listy.
         if (item.Guarded && (item.Protected || PhotoLibrary.Find(Paths.Under(Root, item.Relative), database) != item.Original))
-            throw new IOException("Dane oryginału w iCloud zmieniły się. Odśwież listę. Plik pozostawiono.");
+            throw new SourceChangedException("Dane oryginału w iCloud zmieniły się. Odśwież listę. Plik pozostawiono.");
     }
 
     public IEnumerable<string> Related(Entry item)

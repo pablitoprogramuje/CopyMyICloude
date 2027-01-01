@@ -390,7 +390,9 @@ public partial class SourceView : UserControl
             int safe = Transfer.Removable(items);
             if (mode == Cleanup.Immediately && safe > 0 && !Confirm(true, safe, items.Length - safe, dest, DeletionNote(Transfer.Deletable(items)))) return;
         }
-        var task = job = new Transfer(source, dest, items, LogDir, kind is SourceKind.Photos or SourceKind.Drive ? 4 : 2, mode, all);
+        if (items.Any(x => x.Offline) && CloudLogin.Expired() && MessageBox.Show(shell, CloudLogin.Help + "\n\nJeśli logowanie było przed chwilą, możesz kontynuować. Kopiować mimo to?",
+            "CopyMyICloude: " + Title(kind), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        var task = job = new Transfer(source, dest, items, LogDir, kind is SourceKind.Photos or SourceKind.Drive ? 6 : 2, mode, all, CloudLogin.Expired);
         Begin();
         var token = active!.Token;
         try
@@ -414,6 +416,7 @@ public partial class SourceView : UserControl
             Status.Text = $"Nowe: {success - task.Skipped:N0}   •   Identyczne: {task.Skipped:N0}   •   Błędy: {task.Errors:N0}   •   Usunięte: {task.Removed:N0}" +
                 (task.Guarded > 0 ? $"   •   Zachowane w iCloud: {task.Guarded:N0}" : "") +
                 (task.Partial > 0 ? $"   •   Zachowane z niepełnych zestawów: {task.Partial:N0}" : "");
+            if (task.Unreleased > 0) Status.Text += $"   •   Nadal na dysku z iCloud: {task.Unreleased:N0}";
             int other = items.Count(x => x.OriginalSize.Length > 0 && x.State is Result.Copied or Result.Existing);
             if (other > 0) Status.Text += $"   •   Kopie w innej wersji: {other:N0}";
             if (task.Removed > 0 && DeletionNote(items.Where(x => x.State == Result.Removed)).Length > 0) Status.Text += "   •   Sprawdź na iCloud.com, czy pliki zniknęły";
@@ -424,7 +427,7 @@ public partial class SourceView : UserControl
             try { Directory.CreateDirectory(Settings); File.WriteAllText(Path.Combine(Settings, "cel.txt"), dest); } catch (IOException) { }
         }
         catch (OperationCanceledException) { Status.Text = $"Zatrzymano. Ukończono: {task.Completed:N0}. Usunięto: {task.Removed:N0}. Możesz uruchomić ponownie."; }
-        catch (Exception ex) { Status.Text = $"Przerwano zadanie. Usunięto: {task.Removed:N0}."; Notice(ex.GetBaseException().Message); }
+        catch (Exception ex) { Status.Text = $"Przerwano zadanie. Skopiowano: {task.Completed - task.Errors:N0}. Usunięto: {task.Removed:N0}."; Notice(ex.GetBaseException().Message); }
         finally
         {
             batching = true;
