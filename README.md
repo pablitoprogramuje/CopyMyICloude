@@ -68,18 +68,24 @@ Przy włączonym usuwaniu, po zakończeniu kopiowania, aplikacja pokazuje okno d
 
 Przed oknem decyzji aplikacja przeszukuje folder docelowy wraz z podfolderami. Porównuje pliki o rozmiarze oryginału z podpisem treści zapisanym przez iCloud. Ten sam podpis musi mieć każda kopia uznana za pełną. Zgodny plik, np. zgrany przez USB albo pobrany z iCloud.com, uznaje za pełną kopię niezależnie od nazwy. Dla Live Photo potrzebna jest też część filmowa. Pobrane archiwum ZIP trzeba wcześniej rozpakować do folderu docelowego. Tuż przed usunięciem podpis jest liczony ponownie. Raport podaje ścieżkę znalezionego oryginału. Przy edytowanych plikach w archiwum zostaje oryginał oraz wersja po edycji udostępniona przez Windows.
 
-Jeśli chcesz zachować pełną jakość, oryginały takich plików pobierz z iCloud.com albo przez USB. Tuż przed usunięciem aplikacja ponownie sprawdza dane oryginału. Jedna oznaczona pozycja chroni cały zestaw o tej samej nazwie bazowej. Pobieranie konwertowanego filmu może chwilowo kończyć się błędem iCloud. Aplikacja ponawia je do sześciu razy, a plik bez odpowiedzi iCloud przez 90 sekund oznacza jako błąd i przechodzi dalej.
+Jeśli chcesz zachować pełną jakość, oryginały takich plików pobierz z iCloud.com albo przez USB. Tuż przed usunięciem aplikacja ponownie sprawdza dane oryginału. Jedna oznaczona pozycja chroni cały zestaw o tej samej nazwie bazowej. Pobieranie konwertowanego filmu może chwilowo kończyć się błędem iCloud. Aplikacja ponawia je do sześciu razy, a plik bez odpowiedzi iCloud przez 90 sekund odkłada i próbuje pobrać jeszcze raz na końcu zadania. Po 8 takich plikach z rzędu zatrzymuje kopiowanie. Konwertowane filmy nie wliczają się do tego limitu.
 
 ## Pusty odczyt lub utrata telefonu
 
 Komunikat o pustym pliku oznacza, że telefon podał rozmiar, ale nie przekazał danych. Oryginał może być tylko w iCloud albo iPhone nie przygotował zgodnej wersji. W ustawieniach Zdjęć na iPhonie wybierz **Zachowaj oryginały** przy przenoszeniu na Maca lub PC, podłącz telefon ponownie i odśwież listę. Po utracie połączenia USB kopiowanie zatrzymuje się, a pozostałe pliki czekają na ponowne uruchomienie.
 
+## iCloud nie pobiera plików
+
+Po wygaśnięciu logowania iCloud dla Windows nadal pokazuje listę zdjęć, ale ich nie pobiera. Aplikacja rozpoznaje to po powtarzających się odmowach w dzienniku iCloud, ostrzega przed startem i zatrzymuje trwające kopiowanie. Otwórz aplikację iCloud, zaloguj się ponownie, otwórz jedno zdjęcie w Eksploratorze i uruchom kopiowanie do tego samego folderu. Dziennik nie jest udokumentowany przez Apple, więc brak ostrzeżenia nie potwierdza logowania.
+
+Z iCloud aplikacja pobiera do sześciu plików naraz. W pomiarach 12 i 24 pobrania nie przyspieszyły kopiowania, bo ogranicza je proces iCloud w Windows. Plik, którego zawartości serwer nie znalazł, dostaje jedną powtórkę na końcu zadania i pozostaje w iCloud. Do zamknięcia aplikacji kolejne zadania próbują go pobrać tylko raz.
+
 ## Duże biblioteki i wznawianie
 
-- **200 GB danych** wymaga odpowiedniej ilości miejsca na dysku docelowym. iCloud może pobrać dodatkową lokalną kopię na dysk systemowy, nawet jeśli celem jest NAS. Przy braku miejsca pracuj małymi partiami. Po sprawdzeniu archiwum możesz użyć dostępnej w Eksploratorze funkcji [zwalniania miejsca na komputerze](https://support.apple.com/pl-pl/guide/icloud-windows/icw55f49dfab/icloud).
+- **200 GB danych** wymaga odpowiedniej ilości miejsca na dysku docelowym. iCloud może pobrać dodatkową lokalną kopię na dysk systemowy, nawet jeśli celem jest NAS. Przy kopiowaniu bez usuwania aplikacja zwalnia pobraną zawartość po sprawdzeniu kopii. Plików, które były na dysku wcześniej, nie zwalnia. Przy usuwaniu po całym zadaniu pobrane pliki zostają na dysku do potwierdzenia, więc potrzeba miejsca na obie kopie. Po sprawdzeniu archiwum możesz użyć dostępnej w Eksploratorze funkcji [zwalniania miejsca na komputerze](https://support.apple.com/pl-pl/guide/icloud-windows/icw55f49dfab/icloud).
 - Podczas kopiowania widać prędkość nowych zapisów z ostatnich kilku sekund i szacowany czas na podstawie postępu. Porównywanie istniejących plików, weryfikacja oraz pobieranie z chmury mogą chwilowo obniżyć prędkość zapisu do zera. Licznik ukończonych operacji obejmuje również błędy.
 - **Pauza** i **Zatrzymaj** działają po powrocie z trwającej operacji urządzenia lub systemu plików. Ukończone kopie pozostają na dysku. Po rozłączeniu odczytaj listę ponownie, wybierz ten sam cel i zakres, a następnie kliknij **Kopiuj**.
-- Przy wznowieniu program porównuje zawartość plików za pomocą SHA-256. Identycznego pliku nie zapisuje ponownie. Nadal odczytuje jego zawartość po obu stronach. Dla różnych treści o tej samej nazwie dodaje fragment sumy do nowej nazwy. Zajęcie również tej nazwy inną zawartością zgłasza jako błąd.
+- Przy wznowieniu program porównuje zawartość plików za pomocą SHA-256. Identycznego pliku nie zapisuje ponownie. Nadal odczytuje jego zawartość po obu stronach. Przy kopiowaniu bez usuwania kopię oryginału, którego nie ma na dysku, sprawdza podpisem z bazy iCloud i nie pobiera go drugi raz. Dla różnych treści o tej samej nazwie dodaje fragment sumy do nowej nazwy. Zajęcie również tej nazwy inną zawartością zgłasza jako błąd.
 - Każda nowa kopia powstaje w pliku tymczasowym na dysku docelowym. Dopiero po kontroli rozmiaru i porównaniu sumy zapisanych danych z odczytem źródła program nadaje jej docelową nazwę. Po awarii niedokończony plik jest kopiowany od początku. Pozostałości `.cmic-*.partial` nie są gotowymi kopiami.
 
 ## Dwa tryby usuwania
@@ -88,7 +94,7 @@ Komunikat o pustym pliku oznacza, że telefon podał rozmiar, ale nie przekazał
 
 | Tryb | Moment potwierdzenia | Co się stanie po błędzie |
 | --- | --- | --- |
-| Po całym zadaniu | Po skopiowaniu i sprawdzeniu wszystkich wybranych pozycji. To zalecany tryb. | Pliki z błędem i ich zestawy pozostają w źródle. Okno potwierdzenia podaje ich liczbę, a usunąć można tylko sprawdzone kopie. Pierwszy błąd w trakcie usuwania zatrzymuje dalsze usuwanie. |
+| Po całym zadaniu | Po skopiowaniu i sprawdzeniu wszystkich wybranych pozycji. To zalecany tryb. | Pliki z błędem i ich zestawy pozostają w źródle. Okno potwierdzenia podaje ich liczbę, a usunąć można tylko sprawdzone kopie. Plik zmieniony w źródle po skopiowaniu zostaje razem ze swoim zestawem, a pozostałe są usuwane dalej. Każdy inny błąd, na przykład zmiana kopii w archiwum, zatrzymuje usuwanie. |
 | Po każdym pliku lub zestawie | Przed rozpoczęciem zadania. Program czeka na skopiowanie widocznych plików o tej samej nazwie bazowej w danym katalogu. | Wcześniejsze usunięcia pozostają w mocy. Program może kontynuować kopiowanie, a dalsze usuwanie jest zablokowane. |
 
 Oba tryby obejmują również istniejące kopie o identycznej treści. Przed usunięciem program ponownie weryfikuje źródło i kopię. Puste pliki, nieznane rozmiary i brak wybranych elementów powiązanego zestawu blokują usuwanie. Parowanie na podstawie nazwy jest przybliżeniem. Urządzenie może odmówić usunięcia. Sprawdź wynik synchronizacji w aplikacji Apple. Program nie opróżnia albumu „Ostatnio usunięte”. Usunięte zdjęcia mogą zajmować w nim miejsce w telefonie do 30 dni. Opróżnij go dopiero po sprawdzeniu kopii, bo tej operacji nie można cofnąć.
@@ -119,6 +125,8 @@ dotnet publish CopyMyICloude/CopyMyICloude.csproj -c Release -r win-x64 --self-c
 ```
 
 Testy korzystają z jednorazowego katalogu tymczasowego. Zestaw obejmuje kolizje nazw, zmiany po weryfikacji, pauzę, anulowanie, przerwany odczyt, usuwanie na sztucznych danych oraz listę 38 000 wpisów. Próba WPD sprawdza interfejsy systemowe i liczbę urządzeń. Transfer z rzeczywistego telefonu, synchronizację z iCloud i zapis na konkretnym NAS trzeba zweryfikować osobno.
+
+Próby pliku chmurowego wymagają katalogu tymczasowego poza `AppData`. W przeciwnym razie są pomijane z komunikatem. Ustaw wtedy zmienne `TMP` i `TEMP` na inny katalog. Opcja `--logowanie` sprawdza dziennik iCloud na tym komputerze.
 
 Dodatkowo `dotnet run --project Testy -c Release --no-build -- --icloud` sprawdza wykrywanie folderów bez odczytu ich zawartości. Opcja `--okno` zapisuje podglądy interfejsu na danych przykładowych w bieżącym katalogu.
 
