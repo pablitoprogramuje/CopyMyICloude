@@ -160,6 +160,8 @@ internal interface ISource : IDisposable
     void Remove(Entry item, byte[] digest, CancellationToken token, Action beforeDelete);
     // Kontrola całego zestawu przed pierwszym usunięciem.
     void Verify(Entry item) { }
+    // Czy pozycja z listy nadal opisuje plik w źródle.
+    bool Unchanged(Entry item) => true;
     // Zwalnia miejsce zajęte przez zawartość pobraną z chmury na potrzeby kopii.
     bool Release(Entry item) => false;
     // Pliki, które źródło ma teraz w zestawie tej pozycji.
@@ -284,10 +286,12 @@ internal sealed class FolderSource(string directory, bool photos = false, string
         Thread? worker;
         Exception? failure;
         int size, read;
+        uint thread;
         bool closed, pending;
 
         void Work()
         {
+            Volatile.Write(ref thread, Paths.ThreadId());
             while (true)
             {
                 request.Wait();
@@ -338,7 +342,12 @@ internal sealed class FolderSource(string directory, bool photos = false, string
                     {
                         closed = true;
                         if (worker == null) input.Dispose();
-                        else if (pending) Interlocked.Increment(ref stuck);
+                        else if (pending)
+                        {
+                            Interlocked.Increment(ref stuck);
+                            // Przerwany odczyt zwalnia wątek, uchwyt i bufor. Blokada gwarantuje, że wątek jeszcze działa.
+                            if (Volatile.Read(ref thread) is var id and not 0) Paths.CancelWait(id);
+                        }
                         else request.Release();
                     }
                 }
@@ -365,7 +374,7 @@ internal sealed class FolderSource(string directory, bool photos = false, string
         bool Refused() => item.Guarded && CloudRefusals.Shared.Since(item.Name, mark);
         // Limit obejmuje wszystkie próby, bo system sam zgłasza błąd po minucie i każda powtórka trwałaby tyle samo. Konwersja filmu potrzebuje więcej czasu.
         long end = item.Converts ? long.MaxValue : Environment.TickCount64 + (item.Refused ? 20_000 : 90_000);
-        IOException Denied() { item.Refused = true; return new CloudRefusedException(); }
+        IOException Denied(bool fresh) { item.Refused = true; return new CloudRefusedException(fresh); }
         for (int attempt = 0; ; attempt++)
         {
             token.ThrowIfCancellationRequested();
@@ -383,15 +392,16 @@ internal sealed class FolderSource(string directory, bool photos = false, string
                 item.Refused = false;
                 return;
             }
-            catch (CloudRefusedException) { throw Denied(); }
-            catch (CloudTimeoutException) when (item.Refused) { throw Denied(); }
+            catch (CloudRefusedException) { throw Denied(true); }
+            catch (CloudTimeoutException) when (item.Refused) { throw Denied(false); }
             catch (IOException ex) when ((ex.HResult & 0xFFFF0000) == 0x80070000 && CloudBusy.Contains(ex.HResult & 0xFFFF))
             {
-                if (Refused() || (item.Refused && Environment.TickCount64 >= end)) throw Denied();
+                if (Refused()) throw Denied(true);
+                if (item.Refused && Environment.TickCount64 >= end) throw Denied(false);
                 if (Environment.TickCount64 >= end) throw new CloudTimeoutException("iCloud nie odpowiedział w ciągu 90 s. Pominięto plik. Spróbuj ponownie później.");
                 if (attempt >= Delays.Length)
                     throw new IOException($"iCloud nie udostępnił pliku mimo {attempt + 1} prób. Spróbuj później lub otwórz go w Eksploratorze. {ex.Message}");
-                token.WaitHandle.WaitOne(TimeSpan.FromSeconds(Delays[attempt]));
+                token.WaitHandle.WaitOne((int)Math.Clamp(end - Environment.TickCount64, 0, Delays[attempt] * 1000));
             }
         }
     }
@@ -406,7 +416,7 @@ internal sealed class FolderSource(string directory, bool photos = false, string
         try
         {
             if (input.Length != item.Size || File.GetLastWriteTimeUtc(input.SafeFileHandle) != item.Modified)
-                throw new IOException("Plik zmienił się po odczytaniu listy. Odśwież źródło.");
+                throw new SourceChangedException("Plik zmienił się po odczytaniu listy. Odśwież źródło.");
             return item.Guarded ? new LimitedStream(input, token) : input;
         }
         catch { input.Dispose(); throw; }
@@ -438,8 +448,20 @@ internal sealed class FolderSource(string directory, bool photos = false, string
     public void Verify(Entry item)
     {
         // Zdjęcie mogło zostać zmienione na innym urządzeniu już po odczytaniu listy.
-        if (item.Guarded && (item.Protected || PhotoLibrary.Find(Paths.Under(Root, item.Relative), database) != item.Original))
+        if (!item.Guarded) return;
+        var path = Paths.Under(Root, item.Relative);
+        // Nieudany odczyt bazy dotyczy wszystkich zdjęć, więc przerywa usuwanie. Zmiana jednej pozycji go nie przerywa.
+        if (PhotoLibrary.Load(database, path) is not { } library)
+            throw new IOException("Nie można odczytać danych iCloud. Przerwano usuwanie. Plik pozostawiono.");
+        if (item.Protected || library.GetValueOrDefault(path) != item.Original)
             throw new SourceChangedException("Dane oryginału w iCloud zmieniły się. Odśwież listę. Plik pozostawiono.");
+    }
+
+    public bool Unchanged(Entry item)
+    {
+        var file = new FileInfo(Paths.Under(Root, item.Relative));
+        return file.Exists && file.Length == item.Size && file.LastWriteTimeUtc == item.Modified &&
+            (!item.Guarded || PhotoLibrary.Find(file.FullName, database) == item.Original);
     }
 
     public IEnumerable<string> Related(Entry item)

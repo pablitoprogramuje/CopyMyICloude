@@ -12,6 +12,7 @@ internal sealed class CloudRefusals(string logs)
     static readonly Regex Failed = new(@"File download deferred or failed: ([0-9A-Fa-f-]{36}), (.+?)!?\s*$", RegexOptions.CultureInvariant);
     readonly object sync = new();
     readonly Dictionary<string, long> offsets = new(StringComparer.OrdinalIgnoreCase);
+    // Odmowa dotyczy jednego żądania. Późniejszy zwykły błąd tego samego pliku nie jest już odmową.
     readonly HashSet<string> missing = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, long> names = new(StringComparer.OrdinalIgnoreCase);
     long version, next;
@@ -45,7 +46,7 @@ internal sealed class CloudRefusals(string logs)
                 version++;
                 foreach (var line in Encoding.UTF8.GetString(data, 0, end).Split('\n'))
                     if (Missing.Match(line) is { Success: true } lost) missing.Add(lost.Groups[1].Value);
-                    else if (Failed.Match(line) is { Success: true } failed && missing.Contains(failed.Groups[1].Value)) names[failed.Groups[2].Value] = version;
+                    else if (Failed.Match(line) is { Success: true } failed && missing.Remove(failed.Groups[1].Value)) names[failed.Groups[2].Value] = version;
             }
             started = true;
         }

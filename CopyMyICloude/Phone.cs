@@ -216,6 +216,11 @@ internal sealed class Phone : ISource
     internal static bool IsLostCode(int code) => unchecked((uint)code) is
         0x80070141 or 0x800701B1 or 0x800703E3 or 0x802A0002 or 0x80010108 or 0x8007048F;
 
+    // Zwykły IOException ukryłby kod rozłączenia i zadanie przeszłoby do następnych plików.
+    internal static Exception DeleteError(int code) => IsLostCode(code)
+        ? new COMException($"Telefon rozłączył się podczas usuwania (0x{code:X8}).", code)
+        : new IOException($"Telefon nie potwierdził usunięcia (0x{code:X8}). Sprawdź bibliotekę.");
+
     public Stream Read(Entry item, CancellationToken token = default)
     {
         uint optimal = 0;
@@ -250,7 +255,7 @@ internal sealed class Phone : ISource
             beforeDelete();
             token.ThrowIfCancellationRequested();
             int hr = content.Delete(0, ids, 0);
-            if (hr != 0) throw new IOException($"Telefon nie potwierdził usunięcia (0x{hr:X8}). Sprawdź bibliotekę.");
+            if (hr != 0) throw DeleteError(hr);
         });
     }
 
