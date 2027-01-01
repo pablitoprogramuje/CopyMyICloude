@@ -12,7 +12,11 @@ internal sealed class EmptySourceException(string message) : IOException(message
 internal sealed class SourceLostException(string message) : IOException(message);
 internal sealed class CloudTimeoutException(string message) : IOException(message);
 // Serwer odpowiedział, że nie ma tej zawartości. Czasem ustępuje to po chwili.
-internal sealed class CloudRefusedException() : IOException("Serwer iCloud nie znalazł zawartości tego pliku. Sprawdź, czy otwiera się na iPhonie lub na iCloud.com, i spróbuj ponownie później.");
+// Fresh oznacza odmowę potwierdzoną teraz. Bez niej plik odrzucony wcześniej po prostu nie odpowiedział.
+internal sealed class CloudRefusedException(bool fresh = true) : IOException("Serwer iCloud nie znalazł zawartości tego pliku. Sprawdź, czy otwiera się na iPhonie lub na iCloud.com, i spróbuj ponownie później.")
+{
+    internal bool Fresh => fresh;
+}
 internal sealed class CloudStoppedException(string message) : IOException(message);
 internal sealed class Transfer(ISource source, string destination, Entry[] items, string logDirectory, int workers,
     Cleanup mode = Cleanup.Never, IReadOnlyList<Entry>? catalog = null, Func<bool>? signedOut = null)
@@ -22,7 +26,10 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     internal const int StallLimit = 8;
     const long Reserve = 1_000_000_000;
     readonly ConcurrentQueue<Entry> postponed = new();
-    int stalled, unreleased;
+    internal Func<string, long?> Space { get; init; } = Paths.Available;
+    readonly object booking = new();
+    long bookedBytes;
+    int stalled, unreleased, bookings;
     volatile bool retrying;
     volatile Exception? halted;
     // Pliki pobrane z iCloud, których zawartości nie udało się zwolnić po skopiowaniu.
@@ -138,10 +145,11 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             // Chwilowa przerwa w iCloud mogła objąć wiele plików. Każdy dostaje jeszcze jedną próbę.
             retrying = true;
             Interlocked.Exchange(ref stalled, 0);
-            var again = postponed.ToArray();
-            postponed.Clear();
-            Parallel.ForEach(Partitioner.Create(again, EnumerablePartitionerOptions.NoBuffering), options, CopyItem);
+            // Lista zostaje do końca, aby po przerwaniu powtórki oznaczyć także pliki, które nie doczekały swojej kolejki.
+            Parallel.ForEach(Partitioner.Create(postponed.ToArray(), EnumerablePartitionerOptions.NoBuffering), options, CopyItem);
         }
+        // Zatrzymanie na ostatnim pliku nie ma już następnego, który by je zauważył.
+        token.ThrowIfCancellationRequested();
         }
         catch (Exception) when (halted != null && !outer.IsCancellationRequested)
         {
@@ -191,8 +199,14 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
             }
             catch (CloudRefusedException ex)
             {
-                // Odmowa dowodzi, że iCloud działa.
-                Interlocked.Exchange(ref stalled, 0);
+                // Odmowa dowodzi, że iCloud działa. Samo milczenie może oznaczać wygasłe logowanie.
+                if (ex.Fresh) Interlocked.Exchange(ref stalled, 0);
+                else if (signedOut?.Invoke() == true)
+                {
+                    Fail(item, ex.Message);
+                    Halt(new CloudStoppedException($"Zatrzymano kopiowanie. {CloudLogin.Help}"));
+                    return;
+                }
                 if (mode == Cleanup.Immediately || retrying || refused) { Fail(item, ex.Message); return; }
                 item.State = Result.Waiting;
                 item.Detail = ex.Message;
@@ -224,8 +238,9 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 Interlocked.Increment(ref blocking);
                 item.Detail = "Utracono połączenie z iPhone’em w trakcie kopiowania.";
                 Interlocked.Increment(ref errors);
+                Interlocked.Increment(ref completed);
                 Log(report, item, null, $"{item.Detail} {ex.Message}");
-                throw new SourceLostException($"Utracono połączenie z iPhone’em. Gotowe kopie: {Completed - Errors + 1:N0}, nieskopiowane: {Count - Completed + Errors - 1:N0}.\n\n" +
+                throw new SourceLostException($"Utracono połączenie z iPhone’em. Gotowe kopie: {Completed - Errors:N0}, nieskopiowane: {Count - Completed + Errors:N0}.\n\n" +
                     "Podłącz i odblokuj telefon, odśwież listę i uruchom kopiowanie do tego samego folderu. Gotowe kopie zostaną pominięte.");
             }
             catch (Exception ex)
@@ -264,19 +279,23 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     internal long Staging(string root)
     {
         if (source.Root == null || !string.Equals(Path.GetPathRoot(source.Root), Path.GetPathRoot(root), StringComparison.OrdinalIgnoreCase)) return 0;
-        var sizes = items.Where(x => x.Offline).Select(x => Math.Max(x.Size, 0));
+        // Pliki z gotową kopią zwykle nie wymagają pobrania. Gdyby jednak wymagały, miejsca pilnuje Open.
+        var sizes = items.Where(x => x.Offline && !(Checkable(x) && new FileInfo(Paths.Under(root, x.Relative)) is { Exists: true } copy && copy.Length == x.Size)).Select(x => Math.Max(x.Size, 0));
         // Przy usuwaniu na końcu pobrane pliki zostają do potwierdzenia. W pozostałych trybach są zwalniane na bieżąco.
         return mode == Cleanup.AtEnd ? sizes.Sum() : sizes.OrderDescending().Take(Math.Clamp(workers, 1, 6)).Sum();
     }
 
+    bool Checkable(Entry item) => mode == Cleanup.Never && item.Offline && item.Original is { Exact: true, Ambiguous: false } cloud &&
+        cloud.Size == item.Size && OriginalArchive.Supported(cloud.Signature);
+
     // Kopię pliku, którego nie ma na dysku, sprawdzamy podpisem z iCloud. Wznowienie nie pobiera go wtedy drugi raz.
     Receipt? Known(Entry item, string target, CancellationToken token)
     {
-        if (mode != Cleanup.Never || !item.Offline || item.Original is not { Exact: true, Ambiguous: false } cloud || cloud.Size != item.Size ||
-            !OriginalArchive.Supported(cloud.Signature) || new FileInfo(target).Length != cloud.Size ||
-            File.GetAttributes(target).HasFlag(FileAttributes.ReparsePoint)) return null;
+        // Zdjęcie mogło zmienić się w iCloud po odczytaniu listy. Kopia poprzedniej wersji nie jest wtedy aktualna.
+        if (!Checkable(item) || new FileInfo(target).Length != item.Size ||
+            File.GetAttributes(target).HasFlag(FileAttributes.ReparsePoint) || !source.Unchanged(item)) return null;
         using var copy = OpenCopy(target);
-        if (!OriginalArchive.Same(OriginalArchive.Signature(copy, token, () => Wait(token)), cloud.Signature)) return null;
+        if (!OriginalArchive.Same(OriginalArchive.Signature(copy, token, () => Wait(token)), item.Original!.Signature)) return null;
         copy.Position = 0;
         return new(item, target, Hash(copy, token), true);
     }
@@ -345,11 +364,36 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     {
         long before = Math.Max(item.Size, 0);
         // Zwolnienie miejsca może się nie udać, dlatego pilnujemy dysku także w trakcie zadania.
-        if (item.Offline && source.Root != null && Paths.Available(source.Root) is long free && free < before + Reserve)
-            throw new CloudStoppedException($"Zatrzymano kopiowanie, bo na dysku z folderem iCloud zostało {Format.Bytes(free)}. Zwolnij miejsce i uruchom kopiowanie ponownie.");
-        var stream = source.Read(item, token);
+        bool booked = item.Offline && source.Root != null;
+        if (booked) Book(before, token);
+        Stream stream;
+        try { stream = source.Read(item, token); }
+        finally { if (booked) lock (booking) { bookedBytes -= before; bookings--; } }
         Interlocked.Add(ref total, Math.Max(item.Size, 0) - before);
         return stream;
+    }
+
+    // Równoległe pobrania widzą to samo wolne miejsce, dlatego każde rezerwuje swój rozmiar.
+    // Gdy brakuje go tylko przez trwające pobrania, czekamy. Zatrzymujemy dopiero, gdy nie mieści się sam plik.
+    void Book(long size, CancellationToken token)
+    {
+        while (true)
+        {
+            lock (booking)
+            {
+                long? free = Space(source.Root!);
+                if (free is not long left || left >= bookedBytes + size + Reserve)
+                {
+                    bookedBytes += size;
+                    bookings++;
+                    return;
+                }
+                if (bookings == 0)
+                    throw new CloudStoppedException($"Zatrzymano kopiowanie, bo na dysku z folderem iCloud zostało {Format.Bytes(left)}. Zwolnij miejsce i uruchom kopiowanie ponownie.");
+            }
+            token.WaitHandle.WaitOne(200);
+            token.ThrowIfCancellationRequested();
+        }
     }
 
     static bool Matches(string path, byte[] expected, CancellationToken token)
@@ -387,8 +431,11 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     internal IEnumerable<Receipt> Deletable() => Groups().Where(x => x.Complete && x.Group.All(y => !y.Item.Protected)).SelectMany(x => x.Group);
     public int Removable() => Deletable().Count();
     // Pozycje, które zgoda użytkownika naprawdę odblokuje. Niepełny lub niepewny zestaw i tak zostaje w źródle.
-    public Receipt[] Decisions() => Groups().Where(x => x.Complete && x.Group.All(y => !y.Item.Protected || y.Item.CanApprove))
-        .SelectMany(x => x.Group).Where(x => x.Item.Protected).ToArray();
+    public Receipt[] Decisions() => Undecided().Where(x => x.Item.Protected).ToArray();
+    // Pełne kopie, które czekają na zgodę dotyczącą innego pliku z ich zestawu i zostaną usunięte razem z nim.
+    public int Companions() => Undecided().Count(x => !x.Item.Protected);
+    IEnumerable<Receipt> Undecided() => Groups().Where(x => x.Complete && x.Group.Any(y => y.Item.Protected) &&
+        x.Group.All(y => !y.Item.Protected || y.Item.CanApprove)).SelectMany(x => x.Group);
     public long RemovableCloudBytes() => Deletable().Sum(x => x.Item.Original is { } cloud ? cloud.Size + cloud.MotionSize + cloud.AlternativeSize : x.Item.Guarded ? Math.Max(x.Item.Size, 0) : 0);
 
     bool RemoveGroup(Receipt[] group, TextWriter report, CancellationToken token, bool complete)
@@ -446,7 +493,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 {
                     using var original = source.Read(copy.Item, token);
                     if (!Hash(original, token).SequenceEqual(copy.Hash))
-                        throw new IOException("Zmieniono plik należący do zestawu. Przerwano usuwanie.");
+                        throw new SourceChangedException("Zmieniono plik należący do zestawu. Zestaw pozostawiono.");
                 }
             }
             foreach (var copy in group)

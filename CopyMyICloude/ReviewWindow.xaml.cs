@@ -48,7 +48,7 @@ public partial class ReviewWindow : Window
         List.ItemsSource = Items;
         int safe = job.Removable(), errors = job.Errors;
         // Niepewne pozycje i niepełne zestawy, na które zgoda nie ma wpływu.
-        int fixedLeft = job.Count - job.Removed - errors - safe - Items.Length;
+        int companions = job.Companions(), fixedLeft = job.Count - job.Removed - errors - safe - Items.Length - companions;
         int archived = job.Pending.Count(x => x.Item.Archive != null);
         // Wskazany folder może zawierać jednocześnie zdjęcia z iCloud i zwykłe pliki.
         var plain = job.Pending.Where(x => !x.Item.Guarded).ToArray();
@@ -59,6 +59,7 @@ public partial class ReviewWindow : Window
             (archived > 0 ? $", w tym {archived:N0} z oryginałem znalezionym w archiwum po podpisie treści" : "") + $". Te pliki zostaną usunięte po zatwierdzeniu." +
             (local > 0 ? $" UWAGA: {local:N0} z nich to zwykłe pliki spoza Zdjęć w iCloud, w tym {example}." : "") +
             (errors > 0 ? $" Plików z błędem kopiowania: {errors:N0}. Pozostaną w iCloud." : "") +
+            (companions > 0 ? $" Plików powiązanych z poniższymi: {companions:N0}. Zostaną usunięte razem z zaznaczonymi pozycjami." : "") +
             (fixedLeft > 0 ? $" Niepewnych lub z niepełnych zestawów: {fixedLeft:N0}. Też pozostaną." : "");
         Info.Text = "Poniższe kopie różnią się od oryginałów, a w folderze docelowym nie ma pełnej wersji. Zaznacz tylko te, których oryginał chcesz usunąć na zawsze. Niezaznaczone pozostaną w iCloud.";
         foreach (var group in Items.GroupBy(x => x.Group).Prepend(null))

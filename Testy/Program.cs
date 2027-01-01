@@ -349,6 +349,22 @@ internal static class Program
                 job.Clean(default);
                 Check(job.Removed == 0 && job.Kept == 1 && File.Exists(Item("dobry.heic").Id), "zmiana w iCloud po odczycie listy blokuje usunięcie");
                 Sql(db, "UPDATE server_items SET orig_size=10 WHERE asset_id='dobry.heic'");
+                // Brak odpowiedzi bazy nie jest zmianą zdjęcia, więc wstrzymuje też zwykłe pliki.
+                string lone = Path.Combine(Root, "BezBazy"), usual = Path.Combine(lone, "zwykly.jpg"), copyDb = Path.Combine(Root, "kopia.db");
+                Directory.CreateDirectory(lone);
+                File.WriteAllText(usual, "zwykły");
+                string photo = Path.Combine(lone, "a.heic");
+                File.Copy(Item("dobry.heic").Id, photo);
+                Sql(copyDb, $"CREATE TABLE server_items(asset_id,orig_size,compl_size,has_edits,alt_size,orig_fingerprint,compl_fingerprint,alt_fingerprint);CREATE TABLE fingerprint_paths(fingerprint,asset_key,path);INSERT INTO server_items VALUES('a',10,0,0,0,'{Sum(photo)}','','');INSERT INTO fingerprint_paths VALUES('a','resOriginalRes','{photo}');");
+                using var mixed = new FolderSource(lone, false, copyDb);
+                var both = Scan(mixed).OrderBy(x => x.Name).ToArray();
+                var halted = new Transfer(mixed, Path.Combine(Root, "KopiaBezBazy"), both, Logs, 1, Cleanup.AtEnd, both);
+                halted.Copy(default);
+                Check(mixed.Unchanged(both[0]) && halted.Removable() == 2, "zgodna pozycja przed awarią bazy");
+                File.Move(copyDb, copyDb + ".brak");
+                Check(!mixed.Unchanged(both[0]), "bez bazy nie wiadomo, czy zdjęcie jest aktualne");
+                halted.Clean(default);
+                Check(halted.Removed == 0 && halted.Kept == 1 && File.Exists(usual), "awaria bazy iCloud wstrzymuje całe usuwanie");
                 continue;
             }
             Check(job.Pending.Length == list.Length - 1 && job.Guarded == 0, "chronione pozycje czekają na decyzję");
@@ -381,6 +397,7 @@ internal static class Program
             var job = new Transfer(cloud, Path.Combine(Root, "Zgoda" + mode), files, Logs, 1, mode, files);
             job.Copy(default);
             Check(cloud.Deleted.Count == 0 && job.Pending.Length == 5 && job.Removable() == 0 && !files[4].CanApprove, $"decyzja dopiero po skopiowaniu ({mode})");
+            Check(job.Companions() == 1 && job.Decisions().Length == 3, $"zdjęcie z pary usuwane razem z filmem nie jest liczone jako zachowane ({mode})");
             files[0].Approved = files[2].Approved = true;
             Check(job.Removable() == 3 && job.RemovableCloudBytes() == 23, $"zgoda liczona zestawami ({mode})");
             job.Clean(default);
@@ -540,6 +557,14 @@ internal static class Program
             rest.Copy(default);
             rest.Clean(default);
             Check(rest.Kept == 1 && rest.Removed == whole.Length - 2 && !partly.Deleted.Any(x => x.StartsWith("b.")), "zmieniony plik zostaje ze swoją parą, a pozostałe są usuwane");
+            bool cleaning = false;
+            using var swapped = new Simulated { ShortAt = "", OnRead = x => { if (cleaning && x.Name == "b.mov") throw new SourceChangedException("Inna data"); } };
+            whole = Scan(swapped);
+            rest = new Transfer(swapped, Path.Combine(Root, "Reszta2"), whole, Logs, 1, Cleanup.AtEnd, whole);
+            rest.Copy(default);
+            cleaning = true;
+            rest.Clean(default);
+            Check(rest.Kept == 1 && rest.Removed == whole.Length - 2 && !swapped.Deleted.Any(x => x.StartsWith("b.")), "zmiana wykryta przy odczycie pary nie wstrzymuje pozostałych");
             using var broken = new Simulated();
             var set = Scan(broken);
             var blocked = new Transfer(broken, Path.Combine(Root, "Blokada"), set, Logs, 1, Cleanup.Immediately, set);
@@ -557,6 +582,8 @@ internal static class Program
             var slow = new Stalled(hold);
             using (var late1 = new FolderSource.LimitedStream(slow, default, 100))
                 Throws<IOException>(() => _ = late1.Read(new byte[10], 0, 10), "limit czasu w trakcie odczytu");
+            Check(Phone.DeleteError(unchecked((int)0x802A0002)) is System.Runtime.InteropServices.COMException { HResult: unchecked((int)0x802A0002) } &&
+                Phone.DeleteError(unchecked((int)0x80070005)) is IOException, "rozłączenie podczas usuwania odróżnione od odmowy telefonu");
             Check(!slow.Closed, "zablokowany plik czeka na system");
             hold.Set();
             Check(SpinWait.SpinUntil(() => slow.Closed, 5000), "spóźniony odczyt sam zamyka plik");
@@ -816,6 +843,10 @@ internal static class Program
             using var known = new Flaky(_ => true, true);
             job = new Transfer(known, Path.Combine(Root, "Odmowy3"), files, Logs, 2);
             Check(Run(job) == null && job.Errors == 5 && known.Reads == 5 && Files(5).All(x => x.Refused), "plik odrzucony wcześniej dostaje jedną próbę, także po odświeżeniu listy");
+            using var silent = new Flaky(_ => true, true, false);
+            files = Files(5);
+            job = new Transfer(silent, Path.Combine(Root, "Odmowy4"), files, Logs, 1, signedOut: () => true);
+            Check(Run(job) is CloudStoppedException && silent.Reads == 1, "milczenie przy dawnej odmowie nie ukrywa wygasłego logowania");
             foreach (var x in files) x.Refused = false;
             Check(!files[0].Refused, "udane pobranie usuwa pamięć o odmowie");
         }
@@ -833,12 +864,35 @@ internal static class Program
                 Check(watch.Since("A(1).jpg", mark, 0) && !watch.Since("stary.jpg", mark, 0) && !watch.Since("inny.jpg", mark, 0) && !watch.Since("a(1).jpg", watch.Mark(), 0),
                     "odmowa serwera w dzienniku iCloud dotyczy tylko właściwego pliku i żądania");
             }
+            mark = watch.Mark();
+            File.AppendAllText(path, $"[1 @ x]\t1\tWARN\tWP::Downloader::RunDownloadTask\tFile download deferred or failed: {second}, a(1).jpg!\n");
+            Check(!watch.Since("a(1).jpg", mark, 0), "zwykły błąd pobrania po dawnej odmowie nie jest nową odmową");
             File.WriteAllText(Path.Combine(folder, "iCloudPhotos.2027-01-01_1300.log"), Refusal(first, "nowy.jpg"));
             Check(watch.Since("nowy.jpg", mark, 0) && !new CloudRefusals(Path.Combine(folder, "brak")).Since("x", 0, 0), "odmowa w dzienniku po restarcie iCloud");
             bool refused = false;
             try { FolderSource.Limited(() => { Thread.Sleep(3000); return 1; }, default, 20_000, refused: () => true); }
             catch (CloudRefusedException) { refused = true; }
             Check(refused, "odmowa kończy oczekiwanie przed limitem czasu");
+        }
+        {
+            var files = Files(Transfer.StallLimit);
+            using var dead = new Flaky(_ => true);
+            var job = new Transfer(dead, Path.Combine(Root, "Ostatni"), files, Logs, 1, Cleanup.Immediately, files);
+            Check(Run(job) is CloudStoppedException, "zatrzymanie na ostatnim pliku jest zgłaszane");
+            files = Files(5);
+            using var late = new Flaky(_ => true);
+            job = new Transfer(late, Path.Combine(Root, "Powtorka"), files, Logs, 1, signedOut: () => late.Reads > 5);
+            Check(Run(job) is CloudStoppedException && late.Reads == 6 && job.Errors == 5 && files.All(x => x.State == Result.Failed), "przerwana powtórka oznacza wszystkie odłożone pliki");
+        }
+        {
+            // Na dwa pobrania naraz nie ma miejsca, ale kolejno mieszczą się oba.
+            var files = Files(6);
+            int running = 0, most = 0;
+            using var tight = new Flaky(_ => false) { OnRead = () => { int n = Interlocked.Increment(ref running); lock (files) most = Math.Max(most, n); Thread.Sleep(50); Interlocked.Decrement(ref running); } };
+            var job = new Transfer(tight, Path.Combine(Root, "Ciasno"), files, Logs, 4) { Space = _ => 1_000_000_007 };
+            Check(Run(job) == null && job.Errors == 0 && most == 1, "pobrania czekają na wspólne miejsce na dysku");
+            job = new Transfer(tight, Path.Combine(Root, "Pelno"), Files(3), Logs, 2) { Space = _ => 1_000_000_004 };
+            Check(Run(job) is CloudStoppedException, "brak miejsca na jeden plik zatrzymuje zadanie");
         }
         {
             var films = Files(20, new(9, 0, true, false));
@@ -862,6 +916,11 @@ internal static class Program
             var again = new Transfer(cloud, dest, files, Logs, 1);
             Check(Run(again) == null && cloud.Reads > 3 && again.Skipped == 2 && again.Errors == 0 && cloud.Names.Skip(3).All(x => x == files[1].Name),
                 "wznowienie pobiera tylko plik, którego kopia ma inną treść");
+            foreach (var x in files) x.MarkOffline();
+            Check(new Transfer(cloud, dest, files, Logs, 1).Staging(dest) == 0 && new Transfer(cloud, Path.Combine(Root, "Podpis2"), files, Logs, 1).Staging(Root) == 5, "gotowa kopia nie wymaga miejsca na pobranie");
+            int reads = cloud.Reads;
+            cloud.Changed = true;
+            Check(Run(new Transfer(cloud, dest, [files[0]], Logs, 1)) == null && cloud.Reads > reads, "kopia zdjęcia zmienionego po odczycie listy nie jest uznana za aktualną");
         }
         {
             string input = Directory.CreateDirectory(Path.Combine(Root, "Miejsce")).FullName;
@@ -947,8 +1006,11 @@ internal static class Program
     static extern int CfConvertToPlaceholder(Microsoft.Win32.SafeHandles.SafeFileHandle file, nint identity, uint length, int flags, nint usn, nint overlapped);
 
     // Źródło, które dla wybranych odczytów zachowuje się jak iCloud bez odpowiedzi.
-    sealed class Flaky(Func<int, bool> fails, bool refuses = false) : ISource
+    sealed class Flaky(Func<int, bool> fails, bool refuses = false, bool fresh = true) : ISource
     {
+        public bool Changed { get; set; }
+        public Action? OnRead { get; init; }
+        public bool Unchanged(Entry item) => !Changed;
         int reads;
         public int Reads => Volatile.Read(ref reads);
         public System.Collections.Concurrent.ConcurrentQueue<string> Names { get; } = new();
@@ -958,7 +1020,8 @@ internal static class Program
         public Stream Read(Entry item, CancellationToken token = default)
         {
             Names.Enqueue(item.Name);
-            if (fails(Interlocked.Increment(ref reads))) { Thread.Sleep(5); throw refuses ? new CloudRefusedException() : new CloudTimeoutException("iCloud nie odpowiedział"); }
+            if (fails(Interlocked.Increment(ref reads))) { Thread.Sleep(5); throw refuses ? new CloudRefusedException(fresh) : new CloudTimeoutException("iCloud nie odpowiedział"); }
+            OnRead?.Invoke();
             item.Adopt(5, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
             return new MemoryStream(new byte[5]);
         }
