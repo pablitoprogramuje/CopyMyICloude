@@ -35,6 +35,7 @@ public partial class ReviewWindow : Window
     internal ReviewItem[] Items { get; }
     readonly string action = "Usuń z iCloud";
     bool batching, syncing;
+    readonly int safe;
 
     internal ReviewWindow(Transfer job, Dictionary<string, MediaDetails>? details, string place = "", string note = "")
     {
@@ -46,7 +47,8 @@ public partial class ReviewWindow : Window
             .Select(x => new ReviewItem(x, details?.GetValueOrDefault(x.Item.Id)))
             .OrderByDescending(x => x.Receipt.Item.Original!.Size).ToArray();
         List.ItemsSource = Items;
-        int safe = job.Removable(), errors = job.Errors;
+        safe = job.Removable();
+        int errors = job.Errors;
         // Niepewne pozycje i niepełne zestawy, na które zgoda nie ma wpływu.
         int companions = job.Companions(), fixedLeft = job.Count - job.Removed - errors - safe - Items.Length - companions;
         int archived = job.Pending.Count(x => x.Item.Archive != null);
@@ -59,7 +61,7 @@ public partial class ReviewWindow : Window
             (archived > 0 ? $", w tym {archived:N0} z oryginałem znalezionym w archiwum po podpisie treści" : "") + $". Te pliki zostaną usunięte po zatwierdzeniu." +
             (local > 0 ? $" UWAGA: {local:N0} z nich to zwykłe pliki spoza Zdjęć w iCloud, w tym {example}." : "") +
             (errors > 0 ? $" Plików z błędem kopiowania: {errors:N0}. Pozostaną w iCloud." : "") +
-            (companions > 0 ? $" Plików powiązanych z poniższymi: {companions:N0}. Zostaną usunięte razem z zaznaczonymi pozycjami." : "") +
+            (companions > 0 ? $" Plików powiązanych z poniższymi: {companions:N0}. Każdy zniknie dopiero po zaznaczeniu pozycji ze swojego zestawu." : "") +
             (fixedLeft > 0 ? $" Niepewnych lub z niepełnych zestawów: {fixedLeft:N0}. Też pozostaną." : "");
         Info.Text = "Poniższe kopie różnią się od oryginałów, a w folderze docelowym nie ma pełnej wersji. Zaznacz tylko te, których oryginał chcesz usunąć na zawsze. Niezaznaczone pozostaną w iCloud.";
         foreach (var group in Items.GroupBy(x => x.Group).Prepend(null))
@@ -97,7 +99,9 @@ public partial class ReviewWindow : Window
         }
         syncing = false;
         int chosen = Items.Count(x => x.Chosen), total = job.Removable();
-        Summary.Text = $"Zaznaczone oryginały bez pełnej kopii: {chosen:N0}. Usunięcie zwolni w iCloud ok. {Format.Bytes(job.RemovableCloudBytes())}.";
+        // Zgoda na jedną pozycję odblokowuje też pełne kopie z jej zestawu.
+        int linked = job.Deletable().Count(x => !x.Item.Approved) - safe;
+        Summary.Text = $"Zaznaczone oryginały bez pełnej kopii: {chosen:N0}. " + (linked > 0 ? $"Powiązane pliki usuwane razem z nimi: {linked:N0}. " : "") + $"Usunięcie zwolni w iCloud ok. {Format.Bytes(job.RemovableCloudBytes())}.";
         Accept.Content = $"{action}: {total:N0}";
         Accept.IsEnabled = total > 0;
     }

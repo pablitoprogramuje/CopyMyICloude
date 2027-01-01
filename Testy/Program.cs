@@ -906,6 +906,15 @@ internal static class Program
             using var held = new Flaky(_ => false) { OnRead = () => Interlocked.Add(ref room, -5), OnRelease = () => { Thread.Sleep(50); Interlocked.Add(ref room, 5); } };
             job = new Transfer(held, Path.Combine(Root, "Zajete"), Files(6), Logs, 4) { Space = _ => Interlocked.Read(ref room) };
             Check(Run(job) == null && job.Errors == 0 && job.Completed == 6 && room == 1_000_000_012, "pobranie czeka na zwolnienie poprzedniego pliku");
+            foreach (var (content, fits) in new[] { (new byte[5], true), (new byte[] { 1, 2, 3, 4, 5 }, false) })
+            {
+                string old = Directory.CreateDirectory(Path.Combine(Root, "Gotowa" + fits)).FullName;
+                var single = Files(1, new(5, 0, true, false, false, Zeros));
+                File.WriteAllBytes(Path.Combine(old, single[0].Name), content);
+                room = 1_000_000_007;
+                job = new Transfer(held, old, single, Logs, 1, Cleanup.AtEnd, single) { Space = _ => Interlocked.Read(ref room) };
+                Check(Run(job) == null && job.Errors == (fits ? 0 : 1) && Directory.GetFiles(old).Length == 1, $"miejsce na nową kopię potrzebne tylko przy innej treści ({fits})");
+            }
             using var cancelled = new CancellationTokenSource();
             cancelled.Cancel();
             string dest = Path.Combine(Root, "Zajete");
@@ -1205,7 +1214,8 @@ internal static class Program
             new("1", "film.mp4", 5, null) { Guarded = true, Original = Cloud(17_126_000_000, 0, false) },
             new("2", "IMG_0002.HEIC", 5, null) { Guarded = true, Original = Cloud(5, 4_100_000, true) },
             new("3", "IMG_0003.MOV", 5, null) { Guarded = true, Original = Cloud(343_100_000, 0, true) },
-            new("4", "IMG_0004.HEIC", 5, null) { Guarded = true, Original = Cloud(5, 0, true) }
+            new("4", "IMG_0004.HEIC", 5, null) { Guarded = true, Original = Cloud(5, 0, true) },
+            new("5", "IMG_0003.HEIC", 5, null) { Guarded = true, Original = Cloud(5, 0, true) }
         ];
         using var demo = new Simulated { ShortAt = "" };
         var job = new Transfer(demo, Path.Combine(Root, "Podglad"), files, Logs, 1, Cleanup.AtEnd, files);
@@ -1214,6 +1224,11 @@ internal static class Program
         review.Items[0].Fill(new(1280, 720, "H.264", 100));
         review.Choose(review.Items.Where(x => x.Group == "Bez filmu Live"), true);
         Check(review.Accept.Content.ToString() == "Usuń z iCloud: 2" && files[1].Approved && !files[0].Approved, "okno decyzji liczy tylko zaznaczone");
+        var movie = review.Items.Where(x => x.Receipt.Item == files[2]);
+        Check(!review.Summary.Text.Contains("Powiązane"), "powiązany plik nie jest liczony bez zaznaczenia jego zestawu");
+        review.Choose(movie, true);
+        Check(review.Accept.Content.ToString() == "Usuń z iCloud: 4" && review.Summary.Text.Contains("razem z nimi: 1."), "zaznaczenie filmu dolicza jego zdjęcie");
+        review.Choose(movie, false);
         var live = review.Groups.Children.OfType<System.Windows.Controls.CheckBox>().First(x => x.Content.ToString()!.StartsWith("Bez filmu Live"));
         void Toggle() => ((System.Windows.Automation.Provider.IToggleProvider)new System.Windows.Automation.Peers.CheckBoxAutomationPeer(live)).Toggle();
         Toggle();

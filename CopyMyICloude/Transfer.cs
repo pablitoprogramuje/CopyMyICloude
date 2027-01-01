@@ -322,7 +322,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         if (File.Exists(target))
         {
             if (Known(item, target, token) is { } known) return known;
-            using (var original = Open(item, token))
+            using (var original = Open(item, false, token))
                 expected = Digest(original, item, token);
             if (Matches(target, expected, token)) return new(item, target, expected, true);
             target = Path.Combine(Path.GetDirectoryName(target)!,
@@ -338,7 +338,7 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         try
         {
             byte[] calculated;
-            using (var original = Open(item, token))
+            using (var original = Open(item, true, token))
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.SequentialScan))
             {
                 owned = true;
@@ -375,25 +375,31 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         }
     }
 
-    Stream Open(Entry item, CancellationToken token)
+    Stream Open(Entry item, bool writes, CancellationToken token)
     {
         long before = Math.Max(item.Size, 0);
         // Zwolnienie miejsca może się nie udać, dlatego pilnujemy dysku także w trakcie zadania.
-        if (item.Offline && source.Root != null) Book(item, before, token);
+        long copySize = writes && sameDisk ? before : 0;
+        if (item.Offline && source.Root != null) Book(item, before + copySize, token);
+        else if (copySize > 0 && Holds(item) && Space(source.Root!) is long left && left < copySize + Reserve)
+            // Istniejąca kopia okazała się inna. Ten plik zajmuje już miejsce, więc czekanie na pozostałe mogłoby się nie skończyć.
+            throw new IOException($"Brakuje miejsca na nową kopię. Na dysku zostało {Format.Bytes(left)}.");
         var stream = source.Read(item, token);
-        // Pobrana zawartość jest już widoczna w wolnym miejscu. Kopię na tym samym dysku dopiero zapiszemy.
-        lock (booked) if (booked.ContainsKey(item)) booked[item] = sameDisk ? Math.Max(item.Size, 0) : 0;
+        // Folder Zdjęć iCloud pobiera cały plik przed pierwszym odczytem, więc zawartość jest już widoczna w wolnym miejscu.
+        // Kopię na tym samym dysku dopiero zapiszemy.
+        lock (booked) if (booked.ContainsKey(item)) booked[item] = copySize > 0 ? Math.Max(item.Size, 0) : 0;
         Interlocked.Add(ref total, Math.Max(item.Size, 0) - before);
         return stream;
     }
 
     // Równoległe pobrania widzą to samo wolne miejsce, dlatego każde rezerwuje swój rozmiar.
     // Gdy brakuje go tylko przez pliki w trakcie kopiowania, czekamy na ich zwolnienie. Zatrzymujemy dopiero, gdy nie mieści się sam plik.
-    void Book(Entry item, long size, CancellationToken token)
+    bool Holds(Entry item) { lock (booked) return booked.ContainsKey(item); }
+    void Book(Entry item, long need, CancellationToken token)
     {
-        long need = sameDisk ? size * 2 : size;
         while (true)
         {
+            Wait(token);
             lock (booked)
             {
                 long? free = Space(source.Root!);
