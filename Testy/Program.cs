@@ -565,6 +565,14 @@ internal static class Program
             cleaning = true;
             rest.Clean(default);
             Check(rest.Kept == 1 && rest.Removed == whole.Length - 2 && !swapped.Deleted.Any(x => x.StartsWith("b.")), "zmiana wykryta przy odczycie pary nie wstrzymuje pozostałych");
+            cleaning = false;
+            using var cut = new Simulated { ShortAt = "", OnCut = x => cleaning && x.Name == "b.mov" };
+            whole = Scan(cut);
+            rest = new Transfer(cut, Path.Combine(Root, "Reszta3"), whole, Logs, 1, Cleanup.AtEnd, whole);
+            rest.Copy(default);
+            cleaning = true;
+            rest.Clean(default);
+            Check(rest.Kept == 1 && !cut.Deleted.Contains("c.heic"), "niepełny odczyt USB przy kontroli pary wstrzymuje dalsze usuwanie");
             using var broken = new Simulated();
             var set = Scan(broken);
             var blocked = new Transfer(broken, Path.Combine(Root, "Blokada"), set, Logs, 1, Cleanup.Immediately, set);
@@ -889,10 +897,20 @@ internal static class Program
             var files = Files(6);
             int running = 0, most = 0;
             using var tight = new Flaky(_ => false) { OnRead = () => { int n = Interlocked.Increment(ref running); lock (files) most = Math.Max(most, n); Thread.Sleep(50); Interlocked.Decrement(ref running); } };
-            var job = new Transfer(tight, Path.Combine(Root, "Ciasno"), files, Logs, 4) { Space = _ => 1_000_000_007 };
+            var job = new Transfer(tight, Path.Combine(Root, "Ciasno"), files, Logs, 4) { Space = _ => 1_000_000_013 };
             Check(Run(job) == null && job.Errors == 0 && most == 1, "pobrania czekają na wspólne miejsce na dysku");
-            job = new Transfer(tight, Path.Combine(Root, "Pelno"), Files(3), Logs, 2) { Space = _ => 1_000_000_004 };
-            Check(Run(job) is CloudStoppedException, "brak miejsca na jeden plik zatrzymuje zadanie");
+            job = new Transfer(tight, Path.Combine(Root, "Pelno"), Files(3), Logs, 2) { Space = _ => 1_000_000_009 };
+            Check(Run(job) is CloudStoppedException, "brak miejsca na plik i jego kopię zatrzymuje zadanie");
+            // Pobrany plik zajmuje miejsce aż do zwolnienia, dlatego następny czeka zamiast przerwać zadanie.
+            long room = 1_000_000_012;
+            using var held = new Flaky(_ => false) { OnRead = () => Interlocked.Add(ref room, -5), OnRelease = () => { Thread.Sleep(50); Interlocked.Add(ref room, 5); } };
+            job = new Transfer(held, Path.Combine(Root, "Zajete"), Files(6), Logs, 4) { Space = _ => Interlocked.Read(ref room) };
+            Check(Run(job) == null && job.Errors == 0 && job.Completed == 6 && room == 1_000_000_012, "pobranie czeka na zwolnienie poprzedniego pliku");
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            string dest = Path.Combine(Root, "Zajete");
+            var ready = Files(2, new(5, 0, true, false, false, Zeros));
+            Throws<OperationCanceledException>(() => new Transfer(held, dest, ready, Logs, 1).Staging(dest, cancelled.Token), "zatrzymanie podczas sprawdzania gotowych kopii");
         }
         {
             var films = Files(20, new(9, 0, true, false));
@@ -1010,6 +1028,8 @@ internal static class Program
     {
         public bool Changed { get; set; }
         public Action? OnRead { get; init; }
+        public Action? OnRelease { get; init; }
+        public bool Release(Entry item) { OnRelease?.Invoke(); return true; }
         public bool Unchanged(Entry item) => !Changed;
         int reads;
         public int Reads => Volatile.Read(ref reads);
@@ -1022,6 +1042,7 @@ internal static class Program
             Names.Enqueue(item.Name);
             if (fails(Interlocked.Increment(ref reads))) { Thread.Sleep(5); throw refuses ? new CloudRefusedException(fresh) : new CloudTimeoutException("iCloud nie odpowiedział"); }
             OnRead?.Invoke();
+            item.Downloaded = OnRelease != null;
             item.Adopt(5, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
             return new MemoryStream(new byte[5]);
         }
@@ -1061,6 +1082,7 @@ internal static class Program
             foreach (string name in new[] { "a.heic", "b.heic", "b.mov", "c.heic" }) add(new(name, Prefix + name, 5, null));
         }
         public Action<Entry>? OnRead { get; init; }
+        public Func<Entry, bool>? OnCut { get; init; }
         public string? Extra { get; init; }
         public string? StaleAt { get; init; }
         public IEnumerable<string> Related(Entry item) => (asked++ > 0 ? LateExtra ?? Extra : Extra) is { } name ? [name] : [];
@@ -1076,7 +1098,7 @@ internal static class Program
         Stream Open(Entry item) =>
             item.Name == LostAt ? throw new System.Runtime.InteropServices.COMException("Rozłączono", unchecked((int)0x802A0002)) :
             item.Name == FailAt ? throw new IOException("Błąd próby") :
-            new MemoryStream(new byte[item.Name == EmptyAt ? 0 : item.Name == ShortAt ? 2 : 5]);
+            new MemoryStream(new byte[OnCut?.Invoke(item) == true ? 2 : item.Name == EmptyAt ? 0 : item.Name == ShortAt ? 2 : 5]);
         public string? LostAt { get; init; }
         public string ShortAt { get; init; } = "b.mov";
         public string Prefix { get; init; } = "";

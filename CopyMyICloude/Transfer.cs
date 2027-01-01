@@ -27,9 +27,10 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     const long Reserve = 1_000_000_000;
     readonly ConcurrentQueue<Entry> postponed = new();
     internal Func<string, long?> Space { get; init; } = Paths.Available;
-    readonly object booking = new();
-    long bookedBytes;
-    int stalled, unreleased, bookings;
+    // Miejsce zajmowane przez trwające pobrania i ich kopie, aż do zwolnienia zawartości.
+    readonly Dictionary<Entry, long> booked = [];
+    bool sameDisk;
+    int stalled, unreleased;
     volatile bool retrying;
     volatile Exception? halted;
     // Pliki pobrane z iCloud, których zawartości nie udało się zwolnić po skopiowaniu.
@@ -104,7 +105,8 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in items)
             if (!seen.Add(item.Relative)) throw new IOException($"Nazwa występuje dwa razy: {item.Relative}. Zaznacz jeden plik.");
-        long staging = Staging(root);
+        sameDisk = SameDisk(root);
+        long staging = Staging(root, token);
         if (Paths.Available(root) is long free && Total + staging > free)
         {
             long required = staging;
@@ -252,7 +254,11 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 Interlocked.Increment(ref errors);
                 Log(report, item, null, ex.Message);
             }
-            finally { partial.TryRemove(item, out _); }
+            finally
+            {
+                partial.TryRemove(item, out _);
+                lock (booked) booked.Remove(item);
+            }
             Interlocked.Add(ref processed, Math.Max(item.Size, 0));
             Interlocked.Increment(ref completed);
         }
@@ -276,14 +282,23 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     }
 
     // Miejsce na zawartość pobraną z iCloud, potrzebne oprócz kopii, gdy oba foldery są na tym samym dysku.
-    internal long Staging(string root)
+    internal long Staging(string root, CancellationToken token = default)
     {
-        if (source.Root == null || !string.Equals(Path.GetPathRoot(source.Root), Path.GetPathRoot(root), StringComparison.OrdinalIgnoreCase)) return 0;
+        if (!SameDisk(root)) return 0;
         // Pliki z gotową kopią zwykle nie wymagają pobrania. Gdyby jednak wymagały, miejsca pilnuje Open.
-        var sizes = items.Where(x => x.Offline && !(Checkable(x) && new FileInfo(Paths.Under(root, x.Relative)) is { Exists: true } copy && copy.Length == x.Size)).Select(x => Math.Max(x.Size, 0));
+        bool Copied(Entry item)
+        {
+            if (!Checkable(item)) return false;
+            Wait(token);
+            return new FileInfo(Paths.Under(root, item.Relative)) is { Exists: true } copy && copy.Length == item.Size;
+        }
+        var sizes = items.Where(x => x.Offline && !Copied(x)).Select(x => Math.Max(x.Size, 0));
         // Przy usuwaniu na końcu pobrane pliki zostają do potwierdzenia. W pozostałych trybach są zwalniane na bieżąco.
         return mode == Cleanup.AtEnd ? sizes.Sum() : sizes.OrderDescending().Take(Math.Clamp(workers, 1, 6)).Sum();
     }
+
+    bool SameDisk(string root) => source.Root != null &&
+        string.Equals(Path.GetPathRoot(source.Root), Path.GetPathRoot(root), StringComparison.OrdinalIgnoreCase);
 
     bool Checkable(Entry item) => mode == Cleanup.Never && item.Offline && item.Original is { Exact: true, Ambiguous: false } cloud &&
         cloud.Size == item.Size && OriginalArchive.Supported(cloud.Signature);
@@ -364,31 +379,30 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
     {
         long before = Math.Max(item.Size, 0);
         // Zwolnienie miejsca może się nie udać, dlatego pilnujemy dysku także w trakcie zadania.
-        bool booked = item.Offline && source.Root != null;
-        if (booked) Book(before, token);
-        Stream stream;
-        try { stream = source.Read(item, token); }
-        finally { if (booked) lock (booking) { bookedBytes -= before; bookings--; } }
+        if (item.Offline && source.Root != null) Book(item, before, token);
+        var stream = source.Read(item, token);
+        // Pobrana zawartość jest już widoczna w wolnym miejscu. Kopię na tym samym dysku dopiero zapiszemy.
+        lock (booked) if (booked.ContainsKey(item)) booked[item] = sameDisk ? Math.Max(item.Size, 0) : 0;
         Interlocked.Add(ref total, Math.Max(item.Size, 0) - before);
         return stream;
     }
 
     // Równoległe pobrania widzą to samo wolne miejsce, dlatego każde rezerwuje swój rozmiar.
-    // Gdy brakuje go tylko przez trwające pobrania, czekamy. Zatrzymujemy dopiero, gdy nie mieści się sam plik.
-    void Book(long size, CancellationToken token)
+    // Gdy brakuje go tylko przez pliki w trakcie kopiowania, czekamy na ich zwolnienie. Zatrzymujemy dopiero, gdy nie mieści się sam plik.
+    void Book(Entry item, long size, CancellationToken token)
     {
+        long need = sameDisk ? size * 2 : size;
         while (true)
         {
-            lock (booking)
+            lock (booked)
             {
                 long? free = Space(source.Root!);
-                if (free is not long left || left >= bookedBytes + size + Reserve)
+                if (free is not long left || left >= booked.Values.Sum() + need + Reserve)
                 {
-                    bookedBytes += size;
-                    bookings++;
+                    booked[item] = need;
                     return;
                 }
-                if (bookings == 0)
+                if (booked.Count == 0)
                     throw new CloudStoppedException($"Zatrzymano kopiowanie, bo na dysku z folderem iCloud zostało {Format.Bytes(left)}. Zwolnij miejsce i uruchom kopiowanie ponownie.");
             }
             token.WaitHandle.WaitOne(200);
@@ -492,7 +506,8 @@ internal sealed class Transfer(ISource source, string destination, Entry[] items
                 if (group.Length > 1)
                 {
                     using var original = source.Read(copy.Item, token);
-                    if (!Hash(original, token).SequenceEqual(copy.Hash))
+                    // Niepełny odczyt to błąd urządzenia, a nie zmiana pliku, więc przerywa usuwanie.
+                    if (!Compute(original, token, copy.Item.Size, null).SequenceEqual(copy.Hash))
                         throw new SourceChangedException("Zmieniono plik należący do zestawu. Zestaw pozostawiono.");
                 }
             }
