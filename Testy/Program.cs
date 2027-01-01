@@ -51,6 +51,10 @@ internal static class Program
                     Console.WriteLine($"  {entry.Status}, {Format.Bytes(entry.Original!.Size)}, części: {entry.Archive!.Length}");
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--logowanie") { Console.WriteLine($"Wygasłe logowanie: {CloudLogin.Expired()}"); return 0; }
+            if (args is ["--tempo"]) return Pace();
+            if (args is ["--odmowy", _]) return RefusalProbe(File.ReadAllLines(args[1]));
+            if (args is ["--zwalnianie", _]) return ReleaseProbe(args[1]);
             if (args.Length == 1 && args[0] == "--konwersja") return Conversion();
             if (args.Length == 1 && args[0] == "--usb")
             {
@@ -83,6 +87,8 @@ internal static class Program
             }
             LocalTests();
             CloudTests();
+            StopTests();
+            PlaceholderTests();
             UsbTests();
             Console.WriteLine($"Zakończono pomyślnie. Liczba prób: {checks}.");
             return 0;
@@ -528,6 +534,12 @@ internal static class Program
             both.Copy(default);
             both.Clean(default);
             Check(stale.Deleted.Count == 0 && both.Kept == 1, "kontrola całej pary przed pierwszym usunięciem");
+            using var partly = new Simulated { ShortAt = "", StaleAt = "b.mov" };
+            var whole = Scan(partly);
+            var rest = new Transfer(partly, Path.Combine(Root, "Reszta"), whole, Logs, 1, Cleanup.AtEnd, whole);
+            rest.Copy(default);
+            rest.Clean(default);
+            Check(rest.Kept == 1 && rest.Removed == whole.Length - 2 && !partly.Deleted.Any(x => x.StartsWith("b.")), "zmieniony plik zostaje ze swoją parą, a pozostałe są usuwane");
             using var broken = new Simulated();
             var set = Scan(broken);
             var blocked = new Transfer(broken, Path.Combine(Root, "Blokada"), set, Logs, 1, Cleanup.Immediately, set);
@@ -670,6 +682,290 @@ internal static class Program
         SqlClose(db);
     }
 
+    // Tylko na wyraźne żądanie. Pobiera jedno zdjęcie z iCloud, czyta je jak przy kopiowaniu i zwalnia miejsce. Niczego nie usuwa.
+    static int ReleaseProbe(string name)
+    {
+        using var source = new FolderSource(Cloud.Locations(SourceKind.Photos).First(Directory.Exists), true);
+        var item = Scan(source).Single(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        Console.WriteLine($"Przed: niepobrany {item.Offline}, atrybuty {(int)File.GetAttributes(item.Id):X}");
+        using (var input = source.Read(item)) Transfer.Hash(input, default);
+        Console.WriteLine($"Po odczycie: pobrany przez aplikację {item.Downloaded}, atrybuty {(int)File.GetAttributes(item.Id):X}, data zgodna {File.GetLastWriteTimeUtc(item.Id) == item.Modified}");
+        bool released = source.Release(item);
+        Console.WriteLine($"Zwolniony: {released}, atrybuty {(int)File.GetAttributes(item.Id):X}");
+        return released ? 0 : 1;
+    }
+
+    // Tylko na wyraźne żądanie. Dwa razy czyta pliki, których iCloud odmawia, i mierzy przerywanie odczytu. Niczego nie usuwa.
+    static int RefusalProbe(string[] names)
+    {
+        using var source = new FolderSource(Cloud.Locations(SourceKind.Photos).First(Directory.Exists), true);
+        var items = Scan(source).Where(x => names.Contains(x.Name, StringComparer.OrdinalIgnoreCase) && x.Offline).ToArray();
+        Console.WriteLine($"Plików: {items.Length}");
+        var clock = Stopwatch.StartNew();
+        new Thread(() => { Thread.Sleep(240_000); Console.WriteLine($"PRZERWANO po 240 s, porzucone {FolderSource.Stuck}"); Environment.Exit(3); }) { IsBackground = true }.Start();
+        for (int round = 1; round <= 2; round++)
+        {
+            int refused = 0, other = 0, ok = 0;
+            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(items, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = 6 }, item =>
+            {
+                try { using (var input = source.Read(item)) Transfer.Hash(input, default); source.Release(item); Interlocked.Increment(ref ok); }
+                catch (CloudRefusedException) { Interlocked.Increment(ref refused); }
+                catch (IOException) { Interlocked.Increment(ref other); }
+            });
+            Console.WriteLine($"Runda {round}: {clock.Elapsed.TotalSeconds:0.0} s, odmowy {refused}, pobrane {ok}, inne {other}, porzucone {FolderSource.Stuck}");
+        }
+        return 0;
+    }
+
+    // Tylko na wyraźne żądanie. Mierzy pobieranie małych zdjęć przy różnej liczbie zadań. Zwalnia miejsce i niczego nie usuwa.
+    static int Pace()
+    {
+        using var source = new FolderSource(Cloud.Locations(SourceKind.Photos).First(Directory.Exists), true);
+        var items = Scan(source).Where(x => x.Offline && x.Size is > 50_000 and < 600_000 && x.Kind == Category.Picture).ToArray();
+        // Losowe pliki i kolejność tam i z powrotem, aby zmiany tempa samego iCloud nie faworyzowały żadnego wariantu.
+        new Random(2027).Shuffle(items);
+        int at = 0;
+        foreach (int workers in new[] { 6, 12, 24, 24, 12, 6 })
+        {
+            var part = items.Skip(at).Take(44).ToArray();
+            at += 44;
+            using var stop = new CancellationTokenSource(35_000);
+            int done = 0, failed = 0;
+            var clock = Stopwatch.StartNew();
+            double last = 0;
+            try
+            {
+                Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(part, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering),
+                    new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = stop.Token, TaskScheduler = TaskScheduler.Default }, item =>
+                {
+                    try { using (var input = source.Read(item, stop.Token)) Transfer.Hash(input, stop.Token); }
+                    catch (IOException) { Interlocked.Increment(ref failed); return; }
+                    source.Release(item);
+                    last = clock.Elapsed.TotalSeconds;
+                    if (Interlocked.Increment(ref done) >= 36) stop.Cancel();
+                });
+            }
+            catch (OperationCanceledException) { }
+            Console.WriteLine($"Zadań {workers}: {done} plików w {last:0.0} s, {done / last:0.00} pliku/s, błędy {failed}, na dysku {part.Count(x => !File.GetAttributes(x.Id).HasFlag((FileAttributes)0x400000))}");
+        }
+        return 0;
+    }
+
+    static void StopTests()
+    {
+        string logs = Directory.CreateDirectory(Path.Combine(Root, "Logowanie")).FullName, log = Path.Combine(logs, "iCloudPhotos.2026-12-31_0039.log");
+        var now = new DateTime(2027, 1, 1, 10, 35, 50);
+        string Line(DateTime time) => $"[14460 @ {time.ToString("ddd MMM dd yyyy HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture)}]\t14808\tERROR\tCKW::iCloudAccount::RefreshBag\tAOSTransactionGetError was kAOSErrorInvalidCredentials - trying to launch control panel to show auth prompt\n";
+        Check(!CloudLogin.Expired(logs, now) && !CloudLogin.Expired(Path.Combine(logs, "brak"), now), "brak dziennika nie oznacza wygasłego logowania");
+        File.WriteAllText(log, Line(now.AddSeconds(-12)));
+        Check(!CloudLogin.Expired(logs, now), "pojedyncza odmowa to jeszcze nie wygasłe logowanie");
+        File.WriteAllText(log, new string('x', 400_000) + "\n" + Line(now.AddSeconds(-72)) + Line(now.AddSeconds(-12)));
+        using (new FileStream(log, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            Check(CloudLogin.Expired(logs, now), "wygasłe logowanie w otwartym dzienniku iCloud");
+        File.WriteAllText(Path.Combine(logs, "iCloudPhotos.2027-01-01_1104.log"), "iCloudPhotos begins\n");
+        Check(CloudLogin.Expired(logs, now), "nowszy dziennik polecenia pomocniczego nie ukrywa wygasłego logowania");
+        Check(!CloudLogin.Expired(logs, now.AddMinutes(10)), "dawne odmowy nie blokują po ponownym logowaniu");
+
+        Entry[] Files(int count, CloudOriginal? original = null) => Enumerable.Range(0, count).Select(i =>
+        {
+            var item = new Entry($"{i}", $"IMG_{i:000}.heic", 5, null) { Guarded = true, Original = original };
+            item.MarkOffline();
+            return item;
+        }).ToArray();
+        static Exception? Run(Transfer job) { try { job.Copy(default); return null; } catch (Exception ex) { return ex; } }
+
+        foreach (int workers in new[] { 1, 4 })
+        {
+            var files = Files(200);
+            using var dead = new Flaky(_ => true);
+            var job = new Transfer(dead, Path.Combine(Root, "Martwy" + workers), files, Logs, workers);
+            var error = Run(job);
+            Check(error is CloudStoppedException && dead.Reads is >= Transfer.StallLimit and < Transfer.StallLimit + 4 && job.Errors == job.Completed &&
+                job.Errors >= Transfer.StallLimit && files.Count(x => x.State == Result.Waiting) == 200 - job.Errors &&
+                File.ReadAllLines(job.Report).Length == job.Errors, $"martwy iCloud zatrzymuje zadanie po {dead.Reads} plikach z 200 ({workers} wątki)");
+        }
+        {
+            using var dead = new Flaky(_ => true);
+            var job = new Transfer(dead, Path.Combine(Root, "Odmowa"), Files(50), Logs, 1, signedOut: () => true);
+            Check(Run(job) is CloudStoppedException ex && ex.Message.Contains("zaloguj się") && dead.Reads == 1, "wygasłe logowanie zatrzymuje po pierwszym pliku");
+        }
+        {
+            var files = Files(30);
+            using var brief = new Flaky(n => n is > 3 and <= 9);
+            var job = new Transfer(brief, Path.Combine(Root, "Przerwa"), files, Logs, 1);
+            Check(Run(job) == null && job.Errors == 0 && job.Completed == 30 && brief.Reads == 36 && job.Processed == job.Total &&
+                files.All(x => x.State == Result.Copied), "pliki po krótkiej przerwie skopiowane w drugiej próbie");
+        }
+        {
+            var files = Files(60, new(5, 0, true, false, false, Zeros));
+            using var gaps = new Flaky(n => n % 3 == 0 || n > 60);
+            var job = new Transfer(gaps, Path.Combine(Root, "Braki"), files, Logs, 2, Cleanup.AtEnd, files);
+            Check(Run(job) == null && job.Errors == 20 && job.Completed == 60 && job.Removable() == 40, "20 niedostępnych plików w powtórce nie przerywa zadania ani usuwania pozostałych");
+        }
+        {
+            var files = Files(40);
+            using var refusing = new Flaky(n => n <= 20, true);
+            var job = new Transfer(refusing, Path.Combine(Root, "Odmowy"), files, Logs, 1);
+            Check(Run(job) == null && job.Errors == 0 && refusing.Reads == 60, "odmowa serwera nie zatrzymuje zadania, a powtórka kopiuje pliki");
+            using var never = new Flaky(_ => true, true);
+            files = Files(10);
+            job = new Transfer(never, Path.Combine(Root, "Odmowy2"), files, Logs, 2);
+            Check(Run(job) == null && job.Errors == 10 && never.Reads == 20 && files.All(x => x.State == Result.Failed), "trwała odmowa kończy się błędem po dwóch próbach");
+            files = Files(5);
+            foreach (var x in files) x.Refused = true;
+            using var known = new Flaky(_ => true, true);
+            job = new Transfer(known, Path.Combine(Root, "Odmowy3"), files, Logs, 2);
+            Check(Run(job) == null && job.Errors == 5 && known.Reads == 5 && Files(5).All(x => x.Refused), "plik odrzucony wcześniej dostaje jedną próbę, także po odświeżeniu listy");
+            foreach (var x in files) x.Refused = false;
+            Check(!files[0].Refused, "udane pobranie usuwa pamięć o odmowie");
+        }
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(Root, "Odmowy iCloud")).FullName, path = Path.Combine(folder, "iCloudPhotos.2027-01-01_1113.log");
+            string Refusal(string id, string name) => $"[1 @ x]\t1\tERROR\tWP::Daemon::HandleGKItemError\tGK item error 102, message - Record not found, for: {id}\n[1 @ x]\t1\tWARN\tWP::Downloader::RunDownloadTask\tFile download deferred or failed: {id}, {name}!\n";
+            const string first = "11111111-1111-4111-8111-111111111111", second = "22222222-2222-4222-8222-222222222222";
+            File.WriteAllText(path, Refusal(first, "stary.jpg"));
+            var watch = new CloudRefusals(folder);
+            long mark = watch.Mark();
+            using (var open = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)))
+            {
+                open.Write(Refusal(second, "a(1).jpg") + $"[1 @ x]\t1\tWARN\tWP::Downloader::RunDownloadTask\tFile download deferred or failed: {first[..35]}D, inny.jpg!\n");
+                open.Flush();
+                Check(watch.Since("A(1).jpg", mark, 0) && !watch.Since("stary.jpg", mark, 0) && !watch.Since("inny.jpg", mark, 0) && !watch.Since("a(1).jpg", watch.Mark(), 0),
+                    "odmowa serwera w dzienniku iCloud dotyczy tylko właściwego pliku i żądania");
+            }
+            File.WriteAllText(Path.Combine(folder, "iCloudPhotos.2027-01-01_1300.log"), Refusal(first, "nowy.jpg"));
+            Check(watch.Since("nowy.jpg", mark, 0) && !new CloudRefusals(Path.Combine(folder, "brak")).Since("x", 0, 0), "odmowa w dzienniku po restarcie iCloud");
+            bool refused = false;
+            try { FolderSource.Limited(() => { Thread.Sleep(3000); return 1; }, default, 20_000, refused: () => true); }
+            catch (CloudRefusedException) { refused = true; }
+            Check(refused, "odmowa kończy oczekiwanie przed limitem czasu");
+        }
+        {
+            var films = Files(20, new(9, 0, true, false));
+            using var slow = new Flaky(_ => true);
+            var job = new Transfer(slow, Path.Combine(Root, "Filmy"), films, Logs, 2);
+            Check(Run(job) == null && job.Errors == 20 && slow.Reads == 40, "niedostępne konwersje filmów nie zatrzymują reszty");
+        }
+        {
+            var files = Files(20);
+            using var dead = new Flaky(_ => true);
+            var job = new Transfer(dead, Path.Combine(Root, "Usuwanie"), files, Logs, 1, Cleanup.Immediately, files);
+            Check(Run(job) is CloudStoppedException && dead.Reads == Transfer.StallLimit && job.Removed == 0, "martwy iCloud przy usuwaniu na bieżąco niczego nie usuwa");
+        }
+        {
+            string dest = Path.Combine(Root, "Podpis");
+            var files = Files(3, new(5, 0, true, false, false, Zeros));
+            using var cloud = new Flaky(_ => false);
+            Check(Run(new Transfer(cloud, dest, files, Logs, 1)) == null && cloud.Reads == 3, "pierwsza kopia pobiera pliki");
+            foreach (var x in files) x.MarkOffline();
+            File.WriteAllBytes(Path.Combine(dest, files[1].Name), [1, 2, 3, 4, 5]);
+            var again = new Transfer(cloud, dest, files, Logs, 1);
+            Check(Run(again) == null && cloud.Reads > 3 && again.Skipped == 2 && again.Errors == 0 && cloud.Names.Skip(3).All(x => x == files[1].Name),
+                "wznowienie pobiera tylko plik, którego kopia ma inną treść");
+        }
+        {
+            string input = Directory.CreateDirectory(Path.Combine(Root, "Miejsce")).FullName;
+            using var source = new FolderSource(input);
+            var files = Enumerable.Range(1, 10).Select(i => { var x = new Entry($"{i}", $"{i}.jpg", i, null); x.MarkOffline(); return x; }).ToArray();
+            long Need(Cleanup mode) => new Transfer(source, Root, files, Logs, 4, mode).Staging(Root);
+            Check(Need(Cleanup.Never) == 34 && Need(Cleanup.Immediately) == 34 && Need(Cleanup.AtEnd) == 55 &&
+                new Transfer(source, @"\\NAS\x", files, Logs, 4).Staging(@"\\NAS\x") == 0, "miejsce na pobrane pliki zależne od trybu i dysku");
+        }
+    }
+
+    // Prawdziwy plik chmurowy Windows w katalogu tymczasowym, bez udziału iCloud.
+    static void PlaceholderTests()
+    {
+        string cloud = Directory.CreateDirectory(Path.Combine(Root, "Dostawca")).FullName;
+        var id = Guid.NewGuid();
+        nint name = System.Runtime.InteropServices.Marshal.StringToHGlobalUni("CopyMyICloude-testy"), version = System.Runtime.InteropServices.Marshal.StringToHGlobalUni("1");
+        var registration = new SyncRegistration { Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<SyncRegistration>(), Name = name, Version = version, Root = version, RootLength = 2, Id = id };
+        // Pełne pobieranie (2) i katalog zawsze pełny (3), jak w folderze Zdjęć iCloud 15.11. Modyfikator 0xC zezwala na zwalnianie miejsca.
+        var policies = new SyncPolicies { Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<SyncPolicies>(), Hydration = 2, HydrationModifier = 0xC, Population = 3 };
+        int code = CfRegisterSyncRoot(cloud, ref registration, ref policies, 2);
+        // System odmawia rejestracji w niektórych miejscach, np. w AppData. Próbę uruchamia wtedy zmiana TMP na inny katalog.
+        if (code == unchecked((int)0x80070001)) { Console.WriteLine("POMINIĘTO próby pliku chmurowego: katalog tymczasowy nie obsługuje chmury."); return; }
+        if (code != 0) throw new Exception($"CfRegisterSyncRoot 0x{code:X8}");
+        long connection = 0;
+        try
+        {
+            code = CfConnectSyncRoot(cloud, [new() { Type = uint.MaxValue }], 0, 0, out connection);
+            if (code != 0) throw new Exception($"CfConnectSyncRoot 0x{code:X8}");
+            // Bez identyfikatora pliku system nie pozwala zwolnić jego zawartości.
+            string Make(string file, bool synced)
+            {
+                string path = Path.Combine(cloud, file);
+                File.WriteAllBytes(path, RandomNumberGenerator.GetBytes(3_000_000));
+                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite);
+                int result = CfConvertToPlaceholder(handle, version, 2, synced ? 1 : 0, 0, 0);
+                if (result != 0) throw new Exception($"CfConvertToPlaceholder 0x{result:X8}");
+                return path;
+            }
+            static bool Remote(string path) => ((int)File.GetAttributes(path) & 0x00400000) != 0;
+            string good = Make("dobry.jpg", true), dirty = Make("niewyslany.jpg", false), own = Make("wlasny.jpg", true), busy = Make("zajety.jpg", true);
+            using var source = new FolderSource(cloud, true, Path.Combine(Root, "brak.db"));
+            var items = Scan(source).ToDictionary(x => x.Name);
+            foreach (var item in items.Values) if (item.Name != "wlasny.jpg") item.Downloaded = true;
+            byte[] before = File.ReadAllBytes(good);
+            var job = new Transfer(source, Path.Combine(Root, "Zwolnione"), [items["dobry.jpg"], items["niewyslany.jpg"], items["wlasny.jpg"]], Logs, 2);
+            job.Copy(default);
+            Check(job.Errors == 0 && Remote(good) && items["dobry.jpg"].Offline && File.ReadAllBytes(items["dobry.jpg"].Detail!).SequenceEqual(before),
+                "zawartość pobrana przez aplikację zwolniona po sprawdzeniu kopii");
+            Check(new FileInfo(good).Length == 3_000_000 && File.GetLastWriteTimeUtc(good) == items["dobry.jpg"].Modified, "plik w iCloud zachowuje rozmiar i datę");
+            Check(!Remote(dirty) && job.Unreleased == 1, "plik niewysłany do chmury pozostaje na dysku");
+            Check(!Remote(own), "plik pobrany wcześniej przez użytkownika pozostaje na dysku");
+            string plain = Path.Combine(Root, "zwykly.jpg");
+            File.WriteAllText(plain, "x");
+            Check(Paths.Dehydrate(plain, 1, File.GetLastWriteTimeUtc(plain)) != 0 && File.ReadAllText(plain) == "x", "zwykły plik nie jest zwalniany");
+            using (File.OpenRead(busy)) Check(!source.Release(items["zajety.jpg"]) && !Remote(busy), "używany plik pozostaje na dysku");
+            Check(source.Release(items["zajety.jpg"]) && Remote(busy), "zwolnienie po zamknięciu pliku");
+        }
+        finally
+        {
+            if (connection != 0) CfDisconnectSyncRoot(connection);
+            CfUnregisterSyncRoot(cloud);
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(name);
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(version);
+        }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct SyncRegistration { public uint Size; public nint Name, Version, Root; public uint RootLength; public nint Identity; public uint IdentityLength; public Guid Id; }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct SyncPolicies { public uint Size; public ushort Hydration, HydrationModifier, Population, PopulationModifier; public uint InSync, HardLink, Management; }
+    [System.Runtime.InteropServices.DllImport("cldapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int CfRegisterSyncRoot(string path, ref SyncRegistration registration, ref SyncPolicies policies, int flags);
+    [System.Runtime.InteropServices.DllImport("cldapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int CfUnregisterSyncRoot(string path);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct SyncCallback { public uint Type; public nint Function; }
+    [System.Runtime.InteropServices.DllImport("cldapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int CfConnectSyncRoot(string path, SyncCallback[] callbacks, nint context, int flags, out long key);
+    [System.Runtime.InteropServices.DllImport("cldapi.dll")]
+    static extern int CfDisconnectSyncRoot(long key);
+    [System.Runtime.InteropServices.DllImport("cldapi.dll")]
+    static extern int CfConvertToPlaceholder(Microsoft.Win32.SafeHandles.SafeFileHandle file, nint identity, uint length, int flags, nint usn, nint overlapped);
+
+    // Źródło, które dla wybranych odczytów zachowuje się jak iCloud bez odpowiedzi.
+    sealed class Flaky(Func<int, bool> fails, bool refuses = false) : ISource
+    {
+        int reads;
+        public int Reads => Volatile.Read(ref reads);
+        public System.Collections.Concurrent.ConcurrentQueue<string> Names { get; } = new();
+        public string Key => "flaky";
+        public string? Root { get; } = Directory.CreateDirectory(Path.Combine(Program.Root, "Flaky")).FullName;
+        public void Scan(Action<Entry> add, Action<string> warning, CancellationToken token) { }
+        public Stream Read(Entry item, CancellationToken token = default)
+        {
+            Names.Enqueue(item.Name);
+            if (fails(Interlocked.Increment(ref reads))) { Thread.Sleep(5); throw refuses ? new CloudRefusedException() : new CloudTimeoutException("iCloud nie odpowiedział"); }
+            item.Adopt(5, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            return new MemoryStream(new byte[5]);
+        }
+        public void Remove(Entry item, byte[] digest, CancellationToken token, Action beforeDelete) => throw new InvalidOperationException();
+        public void Dispose() { }
+    }
+
     static void UsbTests()
     {
         Task.Run(() =>
@@ -708,7 +1004,7 @@ internal static class Program
         public string? LostOnRemove { get; init; }
         public string? LateExtra { get; init; }
         int asked;
-        public void Verify(Entry item) { if (item.Name == StaleAt) throw new IOException("Zmiana danych"); }
+        public void Verify(Entry item) { if (item.Name == StaleAt) throw new SourceChangedException("Zmiana danych"); }
         public Stream Read(Entry item, CancellationToken token = default)
         {
             OnRead?.Invoke(item);
@@ -833,6 +1129,12 @@ internal static class Program
         review.Items[0].Fill(new(1280, 720, "H.264", 100));
         review.Choose(review.Items.Where(x => x.Group == "Bez filmu Live"), true);
         Check(review.Accept.Content.ToString() == "Usuń z iCloud: 2" && files[1].Approved && !files[0].Approved, "okno decyzji liczy tylko zaznaczone");
+        var live = review.Groups.Children.OfType<System.Windows.Controls.CheckBox>().First(x => x.Content.ToString()!.StartsWith("Bez filmu Live"));
+        void Toggle() => ((System.Windows.Automation.Provider.IToggleProvider)new System.Windows.Automation.Peers.CheckBoxAutomationPeer(live)).Toggle();
+        Toggle();
+        Check(live.IsChecked == false && files.All(x => !x.Approved), "odznaczenie grupy przez czytnik ekranu cofa zgodę");
+        Toggle();
+        Check(live.IsChecked == true && review.Accept.Content.ToString() == "Usuń z iCloud: 2" && files[1].Approved && !files[0].Approved, "zaznaczenie grupy przez czytnik ekranu obejmuje tylko tę grupę");
         review.Show();
         review.UpdateLayout();
         Check(AboutWindow.Releases[0].Version == AboutWindow.Version, "historia zawiera bieżącą wersję");
