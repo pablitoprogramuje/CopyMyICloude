@@ -1,0 +1,33 @@
+<Window x:Class="CopyMyICloude.AboutWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="O aplikacji" Width="500" Height="560" ResizeMode="NoResize" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" Background="White" Foreground="{StaticResource Ink}"
+        FontFamily="Segoe UI" FontSize="14" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True">
+ <DockPanel Margin="26,24,26,20" Background="White">
+  <StackPanel DockPanel.Dock="Top" Orientation="Horizontal">
+   <Image Width="64" Height="64" Source="Logo.png" RenderOptions.BitmapScalingMode="HighQuality"/>
+   <StackPanel Margin="16,0,0,0" VerticalAlignment="Center">
+    <TextBlock Text="CopyMyICloude" FontSize="24" FontWeight="Bold"/>
+    <TextBlock x:Name="VersionText" Style="{StaticResource Muted}" Margin="0,3,0,0"/>
+   </StackPanel>
+  </StackPanel>
+  <StackPanel DockPanel.Dock="Top" Margin="0,18,0,0">
+   <TextBlock TextWrapping="Wrap" Text="Kopiowanie zdjęć i filmów z iPhone’a oraz iCloud na dysk lub NAS, ze sprawdzaniem kopii przed usunięciem oryginałów."/>
+   <TextBlock Margin="0,14,0,0"><Run Text="Autor: "/><Run Text="pablitoprogramuje" FontWeight="SemiBold"/></TextBlock>
+   <StackPanel Orientation="Horizontal" Margin="-4,6,0,0">
+    <Button Content="pablitoprogramuje.pl  ↗" Tag="https://pablitoprogramuje.pl" Click="LinkClick" Style="{StaticResource Link}" ToolTip="https://pablitoprogramuje.pl"/>
+    <Button Content="GitHub  ↗" Tag="https://github.com/pablitoprogramuje" Click="LinkClick" Style="{StaticResource Link}" Margin="14,0,0,0" ToolTip="https://github.com/pablitoprogramuje"/>
+   </StackPanel>
+   <TextBlock Text="HISTORIA WERSJI" Style="{StaticResource Caption}" Margin="0,18,0,8"/>
+  </StackPanel>
+  <Button DockPanel.Dock="Bottom" Content="Zamknij" IsCancel="True" IsDefault="True" HorizontalAlignment="Right" Padding="18,9" Margin="0,14,0,0"/>
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+   <ItemsControl x:Name="History"><ItemsControl.ItemTemplate><DataTemplate>
+    <Grid Margin="0,0,8,9">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="52"/><ColumnDefinition/></Grid.ColumnDefinitions>
+     <TextBlock Text="{Binding Version}" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Top"/>
+     <TextBlock Grid.Column="1" Text="{Binding Text}" TextWrapping="Wrap" FontSize="13" VerticalAlignment="Top"/>
+    </Grid></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+  </ScrollViewer>
+ </DockPanel>
+</Window>

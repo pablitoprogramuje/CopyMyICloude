@@ -43,7 +43,7 @@ internal static class Paths
         return file;
     }
 
-    static bool Within(string path, string root) =>
+    internal static bool Within(string path, string root) =>
         path.Equals(root, StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + "\\", StringComparison.OrdinalIgnoreCase);
 
@@ -108,18 +108,47 @@ internal static class Paths
         return (info.Tag & 0xFFFF0FFF) == 0x9000001A;
     }
 
+    // Windows odmawia zwolnienia pliku, którego zmian nie wysłano jeszcze do chmury.
+    // Wyłączny uchwyt gwarantuje, że nikt nie czyta pliku w trakcie.
+    internal static int Dehydrate(string path, long size, DateTime? modified)
+    {
+        using var handle = CreateFile(path, 0x80000000 | 0x0002, 0, 0, 3, 0x00200000, 0);
+        if (handle.IsInvalid) return Marshal.GetHRForLastWin32Error();
+        if (RandomAccess.GetLength(handle) != size || File.GetLastWriteTimeUtc(handle) != modified) return -1;
+        return CfDehydratePlaceholder(handle, 0, -1, 0, 0);
+    }
+
     // Blokada zapisu i usunięcie przez ten sam uchwyt wykluczają podmianę po porównaniu.
     internal static void DeleteMatching(string path, Entry item, byte[] digest, CancellationToken token, Action beforeDelete)
     {
-        using var handle = Open(path, 0x80010000, 1, 0x08000000);
+        // Samo otwarcie też potrafi czekać na iCloud. Spóźniony uchwyt zostanie zamknięty bez usuwania.
+        T Ready<T>(Func<T> open) => item.Guarded ? FolderSource.Limited(open, token) : open();
+        using var handle = Ready(() => Open(path, 0x80010000, 1, 0x08000000));
         using var file = new FileStream(handle, FileAccess.Read, 1);
-        if (file.Length != item.Size || File.GetLastWriteTimeUtc(handle) != item.Modified ||
-            !Transfer.Hash(file, token).SequenceEqual(digest))
-            throw new IOException("Źródło zmieniło się po zapisie kopii.");
+        // iCloud mógł zwolnić lokalną zawartość po skopiowaniu, więc ten odczyt też wymaga limitu czasu.
+        byte[] Sum()
+        {
+            if (!item.Guarded) return Transfer.Hash(file, token);
+            // Osobny uchwyt, bo strumień z limitem zamyka swój plik. Uchwyt usuwania nadal blokuje zapis.
+            using var limited = new FolderSource.LimitedStream(
+                Ready(() => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1)), token);
+            return Transfer.Hash(limited, token);
+        }
+        if (file.Length != item.Size || File.GetLastWriteTimeUtc(handle) != item.Modified || !Sum().SequenceEqual(digest))
+            throw new SourceChangedException("Źródło zmieniło się po zapisie kopii.");
         beforeDelete();
         token.ThrowIfCancellationRequested();
         int delete = 1;
         if (!SetFileInformationByHandle(handle, 4, ref delete, 4)) throw Error();
+    }
+
+    internal static uint ThreadId() => GetCurrentThreadId();
+    // Przerywa oczekiwanie na chmurę w porzuconym wątku. Plik i jego zawartość pozostają bez zmian.
+    internal static void CancelWait(uint id)
+    {
+        nint thread = OpenThread(1, false, id);
+        if (thread == 0) return;
+        try { CancelSynchronousIo(thread); } finally { CloseHandle(thread); }
     }
 
     private static IOException Error() => new(new Win32Exception(Marshal.GetLastWin32Error()).Message);
@@ -130,6 +159,12 @@ internal static class Paths
         return handle;
     }
 
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")] static extern nint OpenThread(uint access, bool inherit, uint id);
+    [DllImport("kernel32.dll")] static extern bool CancelSynchronousIo(nint thread);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(nint handle);
+    [DllImport("cldapi.dll")]
+    static extern int CfDehydratePlaceholder(SafeFileHandle file, long offset, long length, int flags, nint overlapped);
     [StructLayout(LayoutKind.Sequential)] struct TagInfo { public uint Attributes, Tag; }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern SafeFileHandle CreateFile(string path, uint access, uint share, nint security, uint mode, uint flags, nint template);
