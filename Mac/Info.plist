@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>pl</string>
+    <key>CFBundleExecutable</key><string>CopyMyICloude</string>
+    <key>CFBundleIconFile</key><string>Ikona</string>
+    <key>CFBundleIdentifier</key><string>pl.pablitoprogramuje.copymyicloude</string>
+    <key>CFBundleName</key><string>CopyMyICloude</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>@WERSJA@</string>
+    <key>CFBundleVersion</key><string>@COMMIT@</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>pablitoprogramuje</string>
+    <key>NSPhotoLibraryUsageDescription</key><string>Aplikacja kopiuje oryginały zdjęć i filmów do wybranego folderu. Niczego nie usuwa.</string>
+    <key>NSCameraUsageDescription</key><string>Dostęp jest potrzebny do odczytu zdjęć z iPhone’a podłączonego kablem.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>Aplikacja zapisuje kopie na wybranym dysku.</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>Aplikacja zapisuje kopie na wybranym NAS.</string>
+</dict>
+</plist>

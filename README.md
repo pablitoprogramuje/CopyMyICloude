@@ -2,7 +2,7 @@
 
 # CopyMyICloude
 
-Aplikacja dla Windows 11 x64 do archiwizowania zdjęć, filmów i plików z iPhone’a oraz iCloud na dysku lokalnym lub sieciowym. Interfejs jest po polsku.
+Aplikacja dla Windows 11 x64 do archiwizowania zdjęć, filmów i plików z iPhone’a oraz iCloud na dysku lokalnym lub sieciowym. Interfejs jest po polsku. Wersję dla macOS opisuje [osobna instrukcja](Mac/README.md).
 
 [Plan i kryteria odbioru](PLAN.md) · [Logo](CopyMyICloude/Logo.png) · [Ikona Windows](CopyMyICloude/CopyMyICloude.ico)
 
